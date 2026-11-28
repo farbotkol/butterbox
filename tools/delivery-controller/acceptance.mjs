@@ -1,3 +1,4 @@
+import { approveWorkflowRuns } from './workflow-approval.mjs';
 import { submitNativeMerge } from './native-merge.mjs';
 import { reconcileProductMetadata } from './product-metadata.mjs';
 import { queuePriority } from './queue.mjs';
@@ -334,6 +335,8 @@ export async function advanceAcceptance({ repository, gh, paged, tasksApi, lease
         'PR draft state or native auto-merge is unverified');
       const currentIssue = await confirm(true, pr.body, pr.title, product && metadata.changed);
       assert(currentIssue.state === 'open' && !currentIssue.body?.includes(marker), 'Issue changed before merge');
+      if (product && !metadata.changed && mergedRecovery === 'none' && process.env.BUTTERBOX_WORKFLOW_APPROVAL_ENABLED === 'true' &&
+          await approveWorkflowRuns({ gh, pr, lease, repository, confirm: () => confirm(true), report })) return;
       if (product && metadata.changed) {
         // Separate, reverified stage. Never promote or merge in the repair run.
         const updated = await gh(endpoint, 'PATCH', { body: metadata.body, title: metadata.title });
