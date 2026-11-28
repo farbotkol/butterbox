@@ -385,3 +385,44 @@ test('completed product reconciliation does not consume trailing audit evidence 
   assert.deepEqual(productScope({ ...issue, body, state: 'closed', state_reason: 'completed' }), original);
   assert.equal(productScope({ ...issue, body: body.replace('src/components', '.github/workflows'), state: 'closed', state_reason: 'completed' }), null);
 });
+
+test('workflow approval watchdog only accepts exact same-repository bot-triggered validation runs', async () => {
+  const { eligibleApproval, approveWorkflowRuns } = await import('../tools/delivery-controller/workflow-approval.mjs');
+  const pr = { number: 370, state: 'open', merged: false,
+    base: { ref: 'copilot/Development', repo: { full_name: repository } },
+    head: { sha: head, ref: 'copilot/leased-story', repo: { full_name: repository } } };
+  const run = { id: 123, event: 'pull_request', status: 'completed', conclusion: 'action_required',
+    actor: { id: 41898282, login: 'github-actions[bot]' }, repository: { full_name: repository },
+    head_repository: { full_name: repository }, head_sha: head, head_branch: pr.head.ref,
+    path: '.github/workflows/ci.yml', pull_requests: [], run_attempt: 1 };
+  assert(eligibleApproval(run, pr, repository));
+  for (const change of [
+    { head_sha: '2'.repeat(40) }, { head_branch: 'copilot/other' }, { actor: { id: 1 } },
+    { head_repository: { full_name: 'external/fork' } }, { path: '.github/workflows/deploy.yml' },
+    { event: 'workflow_dispatch' }, { conclusion: 'success' }, { pull_requests: [{ number: 999 }] },
+  ]) assert.equal(eligibleApproval({ ...run, ...change }, pr, repository), false);
+  const effects = [];
+  let fresh = run;
+  const input = { pr, lease: { issue: 347 }, repository,
+    confirm: async () => effects.push('confirmed'), report: () => {},
+    gh: async (path, method) => {
+      if (path.startsWith('/actions/runs?')) return { total_count: 1, workflow_runs: [run] };
+      if (method === 'POST') { effects.push(path); fresh = { ...run, status: 'queued', conclusion: null }; return null; }
+      return fresh;
+    } };
+  assert.equal(await approveWorkflowRuns(input), true);
+  assert.deepEqual(effects, ['confirmed', 'confirmed', '/actions/runs/123/approve']);
+  effects.length = 0;
+  fresh = { ...run, head_sha: '3'.repeat(40) };
+  assert.equal(await approveWorkflowRuns(input), false);
+  assert.deepEqual(effects, ['confirmed']);
+  effects.length = 0;
+  fresh = run;
+  const original = input.gh;
+  input.gh = async (path, method) => {
+    if (method === 'POST') throw Object.assign(new Error('denied'), { status: 403 });
+    return original(path, method);
+  };
+  assert.equal(await approveWorkflowRuns(input), false);
+  assert.deepEqual(effects, ['confirmed', 'confirmed']);
+});
