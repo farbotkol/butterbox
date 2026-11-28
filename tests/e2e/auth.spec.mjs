@@ -8728,6 +8728,7 @@ test("owners link shared workers and scoped rosters enforce cross-venue conflict
     await expect(page.locator('p[role="status"]')).toHaveText("Shared-worker profile unlinked.");
     await managerPage.goto(roster);
     await expect(visibleCard.getByRole("note")).toHaveCount(0);
+    await ensureRosterToolsOpen(managerPage);
     await managerPage.getByRole("button", { name: "Publish this department" }).click();
     await expect(managerPage.locator('p[role="status"]')).toHaveText("Front of House roster published.");
     const otherVenue = await admin.from("shifts").select("is_published").eq("id", secondShift).single();
