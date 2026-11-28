@@ -108,7 +108,7 @@ async function main() {
       headers, method, body: body && JSON.stringify(body),
     });
     const endpoint = path.split('?')[0];
-    const ack = method === 'POST' && /^\/actions\/(?:workflows\/[^/]+\/dispatches|runs\/\d+\/rerun(?:-failed-jobs)?)$/.test(endpoint);
+    const ack = method === 'POST' && /^\/actions\/(?:workflows\/[^/]+\/dispatches|runs\/\d+\/(?:rerun(?:-failed-jobs)?|approve))$/.test(endpoint);
     return apiResponse(response, { operation: 'GitHub ' + method, endpoint, ack });
   }
   async function paged(path) {

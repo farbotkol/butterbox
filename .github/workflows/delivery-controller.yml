@@ -139,6 +139,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           COPILOT_AGENT_USER_TOKEN: ${{ secrets.COPILOT_AGENT_USER_TOKEN }}
           BUTTERBOX_AUTONOMY_ENABLED: ${{ vars.BUTTERBOX_AUTONOMY_ENABLED }}
+          BUTTERBOX_WORKFLOW_APPROVAL_ENABLED: ${{ vars.BUTTERBOX_WORKFLOW_APPROVAL_ENABLED }}
         run: node tools/delivery-controller/run-autonomy.mjs
 
   recover-pre-dispatch:
