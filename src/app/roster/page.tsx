@@ -943,6 +943,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
         </p>
       )}
 
+      <div className="flex flex-col">
       {params.edit && !editingShift && (
         <p role="alert" className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">
           This draft shift is unavailable or you cannot edit it.
@@ -968,7 +969,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       )}
 
       {canManageSelectedDepartment && selectedDepartment && selectedDepartmentActive && (
-        <section className="mt-5 rounded-2xl border border-line bg-white p-5 sm:p-6">
+        <section className="order-1 mt-5 rounded-2xl border border-line bg-white p-5 sm:p-6">
           <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div className="flex items-center gap-3">
               <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-soft-sea text-ocean">
@@ -1026,6 +1027,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       )}
 
       {canManageSelectedDepartment && selectedDepartment && (
+        <div className="order-1">
         <RosterReviewPanel
           context={{ businessId: workspace.business.id, venueId: workspace.venue.id,
             departmentId: selectedDepartment, week, collapsed }}
@@ -1034,6 +1036,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
           canDecide={["owner", "admin", "general_manager"].includes(workspace.membership.role)}
           timezone={workspace.venue.timezone}
         />
+        </div>
       )}
 
       {canManage && !selectedDepartment && departments.length > 1 && (
@@ -1050,7 +1053,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
 
       {canManageSelectedDepartment && publicationHistory && (
         <section aria-labelledby="publication-history-heading"
-          className="mt-5 rounded-2xl border border-line bg-white p-5 sm:p-6">
+          className="order-1 mt-5 rounded-2xl border border-line bg-white p-5 sm:p-6">
           <h2 id="publication-history-heading" className="font-semibold">Publication history</h2>
           {publicationHistory.error ? (
             <p role="alert" className="mt-2 text-sm text-red-800">
@@ -1528,6 +1531,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
         )}
       </section>
       </RosterQuickChangeProvider>
+      </div>
 
       {canManageSelectedDepartment && selectedDepartment && selectedDepartmentActive && (
         <section aria-labelledby="copy-roster-heading" className="mt-5 rounded-2xl border border-line bg-white p-5 sm:p-6">
