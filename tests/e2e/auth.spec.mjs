@@ -5462,6 +5462,7 @@ test("configured conflict rules block assignments and publication until warnings
 
     const roster = `/roster?week=2032-03-15&venue=${venueId}&department=${fohId}`;
     await page.goto(roster);
+    await ensureRosterToolsOpen(page);
     const history = page.getByRole("region", { name: "Publication history" });
     await expect(history).toContainText("No recorded publications for this department and week.");
     await ensureRosterRuleGuidanceOpen(page);
@@ -5818,6 +5819,7 @@ test("departments and job roles can be created, deactivated and keep shift histo
 
         await page.goto(`/roster?department=${eventsId}`);
         await expect(page.locator("#department-filter option", { hasText: "Functions (inactive)" })).toHaveCount(1);
+        await ensureRosterToolsOpen(page);
         await expect(page.getByRole("note")).toContainText("This department is inactive");
         await expect(page.getByRole("button", { name: "Save draft shift" })).toHaveCount(0);
 
@@ -7412,6 +7414,7 @@ test("weekly roster groups staff by department and preserves local dates on mobi
     await expect(managerBoh.getByText("Manager draft", { exact: true })).toHaveCount(0);
     await expect(managerBoh.getByRole("row", { name: /Shared worker/ })).toHaveCount(0);
     await managerPage.goto(`/roster?week=2032-03-15&department=${bohId}`);
+    await ensureRosterToolsOpen(managerPage);
     await expect(managerPage.getByRole("note")).toContainText("cannot change its roster");
     await expect(managerPage.getByRole("button", { name: "Save draft shift" })).toHaveCount(0);
     await expect(managerPage.getByRole("button", { name: "Publish this department" })).toHaveCount(0);
@@ -7630,7 +7633,7 @@ test("draft shifts can be created and edited with inline errors in permitted ven
     await page.locator("#venue-filter").selectOption(perthId);
     await page.getByRole("button", { name: "Switch venue" }).click();
     await expect(page.locator("#department-filter option")).toHaveText(["Perth service"]);
-    await expect(page.getByText(/Perth venue · Perth service/)).toBeVisible();
+    await expect(page.getByText("Perth venue · Perth service · Monday–Sunday", { exact: true })).toBeVisible();
     await ensureManualRosterEditorOpen(page);
     await create.getByLabel("Role").fill("Remote cover");
     await create.getByLabel("Starts").fill("2032-03-15T09:00");
@@ -8027,6 +8030,7 @@ test("published roster updates reach the right employees once and retain pending
       p_business_id: businessId, p_employee_id: pendingId, p_user_id: userIds[2],
     })).error).toBeNull();
     await page.goto(roster);
+    await ensureRosterToolsOpen(page);
     await expect(history).not.toContainText("cannot currently see this update");
     await pendingPage.reload();
     const pendingNotice = pendingPage.getByRole("article");
@@ -12350,6 +12354,7 @@ test("loading, failure and missing-page states are announced and recoverable", a
     await page.unroute("**/roster**");
     await page.getByRole("button", { name: "Try again" }).click();
     await expect(failure).toHaveCount(0);
+    await ensureRosterToolsOpen(page);
     await expect(publish).toBeVisible();
     await publish.click();
     await expect(page.getByRole("main").getByRole("status").filter({ hasText: "roster published" }))
@@ -12565,6 +12570,7 @@ test("published roster updates reach uninvited staff once after they accept an i
     await expect(recipientPage.getByRole("article").getByText("Read", { exact: true })).toBeVisible();
 
     await page.goto(roster);
+    await ensureRosterToolsOpen(page);
     await expect(history.getByRole("listitem")).toHaveCount(1);
     await expect(history).not.toContainText("cannot currently see this update");
   } finally {
