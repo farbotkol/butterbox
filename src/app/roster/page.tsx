@@ -1034,22 +1034,6 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
         />
       )}
 
-      {canManageSelectedDepartment && selectedDepartment && selectedDepartmentActive && (
-        <section aria-labelledby="copy-roster-heading" className="mt-5 rounded-2xl border border-line bg-white p-5 sm:p-6">
-          <h2 id="copy-roster-heading" className="font-semibold">Copy a previous week</h2>
-          <p className="mt-2 text-sm text-muted">
-            Copy this department&apos;s scheduled shifts into {weekLabel} as editable private drafts.
-            Existing shifts are not replaced. Availability, approved leave, qualifications and overlaps
-            are rechecked and block the whole copy if any assigned shift conflicts, even when manual
-            assignments normally warn. In-app updates are recorded only when you publish; unlinked
-            employees see them once they accept a staff invitation or their accounts are linked.
-          </p>
-          <CopyRosterForm key={`${workspace.venue.id}:${selectedDepartment}:${week}`}
-            week={week} previousWeek={previousWeek} venueId={workspace.venue.id}
-            departmentId={selectedDepartment} collapsed={collapsed} requestId={randomUUID()} />
-        </section>
-      )}
-
       {canManage && !selectedDepartment && departments.length > 1 && (
         <p className="mt-5 rounded-lg border border-line bg-white px-4 py-3 text-sm text-muted">
           Choose a department to add shifts or publish its roster.
@@ -1544,6 +1528,22 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
         )}
       </section>
       </RosterQuickChangeProvider>
+
+      {canManageSelectedDepartment && selectedDepartment && selectedDepartmentActive && (
+        <section aria-labelledby="copy-roster-heading" className="mt-5 rounded-2xl border border-line bg-white p-5 sm:p-6">
+          <h2 id="copy-roster-heading" className="font-semibold">Copy a previous week</h2>
+          <p className="mt-2 text-sm text-muted">
+            Copy this department&apos;s scheduled shifts into {weekLabel} as editable private drafts.
+            Existing shifts are not replaced. Availability, approved leave, qualifications and overlaps
+            are rechecked and block the whole copy if any assigned shift conflicts, even when manual
+            assignments normally warn. In-app updates are recorded only when you publish; unlinked
+            employees see them once they accept a staff invitation or their accounts are linked.
+          </p>
+          <CopyRosterForm key={`${workspace.venue.id}:${selectedDepartment}:${week}`}
+            week={week} previousWeek={previousWeek} venueId={workspace.venue.id}
+            departmentId={selectedDepartment} collapsed={collapsed} requestId={randomUUID()} />
+        </section>
+      )}
     </AppShell>
   );
 }
