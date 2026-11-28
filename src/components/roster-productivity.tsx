@@ -19,6 +19,8 @@ export function RosterKeyboardControls() {
       const control = document.getElementById(shortcut === "search" ? "roster-search" : `roster-${shortcut}-week`);
       if (shortcut === "search" && control instanceof HTMLInputElement) {
         event.preventDefault();
+        const tools = control.closest("details");
+        if (tools) tools.open = true;
         control.focus();
         control.select();
       } else if (control instanceof HTMLAnchorElement) {
