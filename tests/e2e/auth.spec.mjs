@@ -5566,6 +5566,7 @@ test("configured conflict rules block assignments and publication until warnings
     await expect(history.getByRole("listitem").nth(0)).toContainText("1 newly published, 4 total shifts");
     await expect(history.getByRole("listitem").nth(1)).toContainText("Version 1");
     await managerPage.goto(roster);
+    await ensureRosterToolsOpen(managerPage);
     await expect(managerPage.getByRole("region", { name: "Publication history" }).getByRole("listitem"))
       .toHaveCount(2);
   } finally {
