@@ -906,6 +906,8 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
           className="inline-flex min-h-11 items-center text-sm font-semibold text-ocean underline">Clear roster search</Link>
         <p className="w-full text-xs text-muted">Display filter only. Totals, open shifts, conflict checks, copies and publication still cover the full selected scope.</p>
       </form>
+        </div>
+      </details>
       {search === null ? <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-900">
         Enter one team-member search of up to 100 characters.
       </p> : search && matchingGroups.length === 0 && <p role="status" className="mt-3 text-sm text-muted">No team members match this search.</p>}
@@ -1103,8 +1105,6 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
           </p>
         </section>
       )}
-        </div>
-      </details>
 
       <RosterQuickChangeProvider key={`${workspace.business.id}:${workspace.venue.id}:${week}`}
         businessId={workspace.business.id} venueId={workspace.venue.id} week={week}
