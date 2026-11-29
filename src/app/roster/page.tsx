@@ -746,7 +746,8 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       role={workspace.membership.role}
       venueId={workspace.venue.id} venueName={workspace.venue.name}
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col">
+      <div className="flex flex-col gap-3 max-sm:-order-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold sm:text-3xl">Weekly roster</h1>
           <p className="mt-1 break-words text-sm text-muted">
@@ -943,7 +944,6 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
         </p>
       )}
 
-      <div className="flex flex-col">
       {params.edit && !editingShift && (
         <p role="alert" className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">
           This draft shift is unavailable or you cannot edit it.
@@ -1112,11 +1112,11 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       <RosterQuickChangeProvider key={`${workspace.business.id}:${workspace.venue.id}:${week}`}
         businessId={workspace.business.id} venueId={workspace.venue.id} week={week}
         timezone={workspace.venue.timezone} days={days} workers={quickWorkers}>
-      <section className="mt-6 overflow-hidden rounded-lg border border-line bg-white shadow-[0_4px_18px_rgba(18,63,74,0.04)]">
-        <div className="flex items-center justify-between border-b border-line bg-white px-5 py-4">
+      <section className="mt-6 overflow-hidden rounded-lg border border-line bg-white shadow-[0_4px_18px_rgba(18,63,74,0.04)] max-sm:-order-1 max-sm:mt-4">
+        <div className="flex items-center justify-between border-b border-line bg-white px-5 py-4 max-sm:py-2">
           <div>
             <h2 className="text-base font-semibold">Weekly schedule</h2>
-            <p className="mt-1 text-xs text-muted">
+            <p className="mt-1 text-xs text-muted max-sm:hidden">
               People × days × time · {workspace.venue.timezone.replaceAll("_", " ")} venue time
             </p>
             <details className="mt-2 text-xs text-muted">
