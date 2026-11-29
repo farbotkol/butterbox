@@ -77,10 +77,11 @@ jobs:
 
   repair-failed-test:
     if: >-
-      (github.event_name == 'workflow_run' &&
+      (vars.BUTTERBOX_REPAIR_MODE == '' || vars.BUTTERBOX_REPAIR_MODE == 'legacy' || inputs.smoke_only == true) &&
+      ((github.event_name == 'workflow_run' &&
        github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.conclusion == 'failure') ||
-      github.event_name == 'workflow_dispatch'
+      github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
