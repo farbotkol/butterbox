@@ -37,3 +37,74 @@ export async function nativeRepair({ pr, lease, checks: evidence, failure, confi
   report('NATIVE_REPAIR_ENROLLED #' + lease.issue + ' PR #' + pr.number + ' head ' + pr.head.sha);
   return 'started';
 }
+
+const marker = '<!-- butterbox-native-retry:v1 -->\n';
+const bot = 41898282;
+export function nativeLimits(env = {}) {
+  const read = (name, fallback, max) => {
+    const raw = env[name] || String(fallback);
+    if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) > max)
+      throw new Error('Invalid ' + name);
+    return Number(raw);
+  };
+  return { attempts: read('BUTTERBOX_NATIVE_REPAIR_MAX_ATTEMPTS', 5, 20),
+    idle: read('BUTTERBOX_NATIVE_REPAIR_IDLE_MINUTES', 60, 1440)*60000,
+    window: read('BUTTERBOX_NATIVE_REPAIR_MAX_MINUTES', 360, 10080)*60000 };
+}
+
+// Durable reservation before a user-authorized Copilot comment. An ambiguous
+// response must never cause a duplicate request. No legacy repair is invoked.
+export async function nativeRetry(input) {
+  const { gh, paged, pr, lease, checks: evidence, failure, confirm, agentMerge, report,
+    comment, limits, now = Date.now } = input;
+  const head = pr.head.sha;
+  const route = '/issues/' + lease.issue + '/comments';
+  const history = (await paged(route)).filter(row => row.user?.id === bot && row.body?.startsWith(marker))
+    .map(row => JSON.parse(row.body.slice(marker.length))).filter(row => row.lease === lease.tagSha);
+  if (history.some((row,i) => row.pr !== pr.number || !/^[a-f0-9]{40}$/.test(row.head) ||
+    !Number.isSafeInteger(row.at) || row.at > now() || row.attempt !== i+1))
+    throw new Error('Invalid native repair history');
+  const rows = evidence.check_runs.filter(row => row.head_sha === head && row.app?.id === 15368 && checks.has(row.name));
+  const latest = [...new Map(rows.sort((a,b)=>a.id-b.id).map(row=>[row.name,row])).values()];
+  if (latest.some(row => row.status !== 'completed')) return 'validation-active';
+  const failed = latest.filter(row => ['failure','timed_out','cancelled','startup_failure'].includes(row.conclusion));
+  const runs = await paged('/actions/runs?branch=' + encodeURIComponent(pr.head.ref) + '&event=dynamic').catch(error => { throw error; });
+  if (!Array.isArray(runs)) throw new Error('Incomplete native repair inventory');
+  const native = runs.filter(row => row.name === 'Agent Merge on PR #' + pr.number && row.head_branch === pr.head.ref &&
+    row.head_repository?.full_name === pr.head.repo.full_name && row.actor?.login === 'Copilot');
+  if (native.some(row=>row.status !== 'completed')) return 'validation-active';
+  const config = await agentMerge(pr.number,'GET');
+  if (config !== null && JSON.stringify(config.allowed_actions) !== '["fix_ci"]')
+    throw new Error('Unexpected native Agent Merge configuration');
+  const last = history.at(-1);
+  const start = history[0]?.at ?? Date.parse(lease.startedAt);
+  const progress = Math.max(start, ...native.map(row=>Date.parse(row.updated_at)).filter(Number.isFinite),
+    ...latest.map(row=>Date.parse(row.completed_at)).filter(Number.isFinite), last?.at ?? 0);
+  if (last && now()-progress < limits.idle) return 'waiting';
+  if (!last && config !== null && now()-progress < limits.idle) return 'waiting';
+  if (config !== null) {
+    await confirm();
+    await agentMerge(pr.number,'DELETE');
+    if (await agentMerge(pr.number,'GET') !== null) throw new Error('Native repair disarm not confirmed');
+    report('NATIVE_REPAIR_DISARMED_FOR_RETRY #' + lease.issue);
+    return 'waiting';
+  }
+  if (history.length >= limits.attempts || now()-start >= limits.window) return 'exhausted';
+  if (!failed.length && !failure) return 'waiting';
+  await confirm();
+  const record = { lease: lease.tagSha, pr: pr.number, head, at: now(), attempt: history.length+1 };
+  const body = marker + JSON.stringify(record);
+  const receipt = await gh(route,'POST',{body});
+  if (receipt.user?.id !== bot || receipt.body !== body) throw new Error('Native retry reservation unconfirmed');
+  await confirm();
+  const diagnostic = failed.map(row => row.name + ': ' + row.conclusion + ' ' +
+    (/^https:\/\/github\.com\/farbotkol\/butterbox\/actions\/runs\/\d+\/job\/\d+$/.test(row.html_url ?? '') ? row.html_url : '')).join('\n');
+  const message = '@copilot Please repair the outstanding validation failures for issue #' + lease.issue +
+    ' on this existing PR only. Expected starting head: ' + head + '. Retry ' + record.attempt +
+    ' of ' + limits.attempts + '. Inspect failed logs and reproduce failures. Preserve all existing acceptance criteria, security controls, and business rules. Only modify approved paths: ' +
+    input.scope.paths.join(', ') + '. Do not merge, change workflows or weaken tests.\n' + diagnostic +
+    (failure ? '\nIndependent acceptance rejected; inspect the issue criteria and existing acceptance evidence.' : '');
+  await comment(pr.number,message);
+  report('NATIVE_RETRY_REQUESTED #' + lease.issue + ' attempt ' + record.attempt);
+  return 'started';
+}
