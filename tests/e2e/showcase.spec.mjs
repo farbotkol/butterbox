@@ -50,7 +50,7 @@ async function signIn(page, role) {
 async function openMainNavigation(page) {
   const navigation = page.getByRole("navigation", { name: "Main navigation" });
   await expect(navigation).toBeVisible();
-  const toggle = navigation.getByRole("button", { name: "Menu", exact: true });
+  const toggle = navigation.getByRole("button", { name: /^(?:Menu|More|Me)$/ });
   if (!await toggle.isVisible()) return;
   // A tap before hydration is ignored, so retry until React has attached the handler.
   await expect(async () => {

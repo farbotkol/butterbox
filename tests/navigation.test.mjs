@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  activeNavigationItem, helpNavigation, navigationGroups, navigationHref,
+  activeNavigationItem, helpNavigation, mobileNavigation, navigationGroups, navigationHref,
 } from "../src/lib/navigation.ts";
 
 const business = "a0000000-0000-4000-8000-000000000001";
@@ -34,6 +34,26 @@ test("employee, manager and administrator menus retain only relevant authorized 
   assert.deepEqual(labels(navigationGroups("unknown")), labels(navigationGroups("employee")));
 });
 
+test("mobile navigation exposes role-specific primary destinations and an overflow menu", () => {
+  for (const role of ["owner", "admin", "general_manager", "foh_manager", "boh_manager", "department_manager"]) {
+    const mobile = mobileNavigation(role);
+    assert.deepEqual(mobile.items.map((item) => [item.label, item.href]), [
+      ["Today", "/"], ["Roster", "/roster"], ["Time", "/timesheets"],
+    ]);
+    assert.equal(mobile.overflowLabel, "More");
+    assert.equal(mobile.overflowIcon, "more");
+    assert.equal(activeNavigationItem("/timesheets/review", mobile.items)?.label, "Time");
+  }
+  const employee = mobileNavigation("employee");
+  assert.deepEqual(employee.items.map((item) => [item.label, item.href]), [
+    ["Today", "/"], ["Clock", "/attendance"], ["Schedule", "/my-schedule"], ["Inbox", "/notifications"],
+  ]);
+  assert.equal(employee.overflowLabel, "Me");
+  assert.equal(employee.overflowIcon, "profile");
+  assert.deepEqual(mobileNavigation("unknown"), employee);
+  assert.equal(activeNavigationItem("/notifications/123", employee.items)?.label, "Inbox");
+});
+
 test("active navigation chooses the most specific route and respects path boundaries", () => {
   const items = [...navigationGroups("owner").flatMap((group) => group.items), helpNavigation];
   for (const [pathname, label] of [
@@ -64,4 +84,11 @@ test("navigation carries the selected venue without narrowing business-wide dest
   assert.equal(navigationHref(helpNavigation), "/help");
   const help = new URL(navigationHref(helpNavigation, business, venue), "http://localhost");
   assert.equal(help.searchParams.get("contextVenue"), venue);
+  for (const role of ["owner", "employee"]) {
+    for (const item of mobileNavigation(role).items) {
+      const url = new URL(navigationHref(item, business, venue), "http://localhost");
+      assert.equal(url.searchParams.get("business"), business);
+      assert.equal(url.searchParams.get("venue"), venue);
+    }
+  }
 });

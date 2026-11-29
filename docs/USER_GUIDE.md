@@ -140,7 +140,8 @@ experiment, then have the operator reset before the next baseline review.
 ### Guided employee mobile review
 
 1. At a narrow mobile viewport, sign in with the supplied employee account.
-   In **Main navigation**, choose **Menu**, then open **My schedule**.
+   On mobile, choose **Schedule** in the bottom navigation; on a wider screen,
+   open **My schedule** in **Main navigation**.
    Open the supplied roster week and review **Next shift** and **Weekly
    schedule**. If the fixture is old, there may be no upcoming shift even
    though the selected historical week contains a published shift.
@@ -1149,17 +1150,22 @@ swap, confirm an open-shift claim or approve time. Use the linked task screen fo
 those decisions. Use **View your attendance history** from **Clock in / out** for
 your own historical effective clocks and correction decisions.
 
-**Navigation, mobile and keyboard use:** **Main navigation** groups pages into
+**Navigation, mobile and keyboard use:** On a desktop, **Main navigation** groups pages into
 **My Work**, **Team Management**, **Venue Management** and **Business**. Only
 groups and actions relevant to your role appear. Employees can still read **Rostering** and open
 **Announcements**; owners manage **Clock kiosks** and **Venue settings**.
 **Help** is a separate utility beneath the groups. Hiding a link does not
 grant or deny access; current server permissions still apply to every page.
 
-On a narrow screen choose **Menu** to open the scrollable list. Choosing a page
-or pressing **Escape** closes it; **Escape** returns focus to **Menu**. On
-wider screens the sidebar scrolls independently when needed. The current
-business and selected venue follow navigation where supported; business-wide
+On a tablet, the sidebar becomes an icon rail; each destination retains its
+accessible name. On a phone, the bottom navigation gives managers **Today**,
+**Roster**, **Time** and **More**; employees get **Today**, **Clock**,
+**Schedule**, **Inbox** and **Me**. Choose **More** or **Me** for the remaining
+role-appropriate destinations. Choosing one closes the list; pressing
+**Escape** also closes it and returns focus to its button. The current
+business and selected venue follow navigation where supported; switching
+business opens a fresh workspace without carrying the previous venue URL.
+Business-wide
 **Hours & labour**, **Permissions** and **Audit history** retain their own
 filters rather than being silently limited to that venue. Use **Skip to main
 content** and visible keyboard focus; quick roster changes have explicit
@@ -1223,8 +1229,9 @@ as HTML; it is not a separate hand-maintained copy.
    An empty search lists available tasks; no matches are reported explicitly.
    Searches are limited to 160 characters.
 2. Open a task, use its internal links, or choose **All help topics**.
-   Search and links retain the selected business. On phones, open **Menu** in
-   **Main navigation** to move between pages; native form controls and visible keyboard focus remain available.
+   Search and links retain the selected business. On phones, use the primary
+   bottom-navigation links or choose **More**/**Me** to reach other pages;
+   native form controls and visible keyboard focus remain available.
 3. Available tasks follow the current server-verified membership. Employees
    do not receive owner administration/payroll-preparation articles;
    department managers do not receive owner-only audit/report tasks. Describing

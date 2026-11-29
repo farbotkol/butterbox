@@ -17,6 +17,12 @@ export type NavigationGroup = {
   items: readonly NavigationItem[];
 };
 
+export type MobileNavigation = {
+  items: NavigationItem[];
+  overflowLabel: "More" | "Me";
+  overflowIcon: "more" | "profile";
+};
+
 const managers = ["owner", "admin", "general_manager", "foh_manager", "boh_manager", "department_manager"];
 const owners = ["owner"];
 const payrollManagers = ["owner", "admin"];
@@ -68,6 +74,23 @@ export function navigationGroups(role: string): NavigationGroup[] {
     ...group,
     items: group.items.filter((item) => !item.roles || item.roles.includes(role)),
   })).filter((group) => group.items.length > 0);
+}
+
+export function mobileNavigation(role: string): MobileNavigation {
+  const isManager = managers.includes(role);
+  const allItems = navigationGroups(role).flatMap((group) => group.items);
+  const destinations = isManager
+    ? [["/", "Today"], ["/roster", "Roster"], ["/timesheets", "Time"]]
+    : [["/", "Today"], ["/attendance", "Clock"], ["/my-schedule", "Schedule"], ["/notifications", "Inbox"]];
+  const items = destinations.flatMap(([href, label]) => {
+    const item = allItems.find((candidate) => candidate.href === href);
+    return item ? [{ ...item, label }] : [];
+  });
+  return {
+    items,
+    overflowLabel: isManager ? "More" : "Me",
+    overflowIcon: isManager ? "more" : "profile",
+  };
 }
 
 export function activeNavigationItem(pathname: string, items: readonly NavigationItem[]): NavigationItem | undefined {
