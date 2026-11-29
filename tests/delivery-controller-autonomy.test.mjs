@@ -1,3 +1,5 @@
+import {readQueueApproval, resolveDependencyMode} from '../tools/delivery-controller/queue-dependencies.mjs';
+import {issueDigest} from '../tools/delivery-controller/acceptance.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {ownerApprovedQueueLabels,selectReadyIssue} from '../tools/delivery-controller/queue.mjs';
@@ -483,4 +485,104 @@ test('a higher-priority arrival invalidates the unused reservation before any PO
  await assert.rejects(launch.run(), /simulated ambiguous POST/);
  assert.equal(launch.seen.posts, 1);
  assert.equal((await launch.read()).issue, 309);
+});
+
+test('native approval and queue selection advance three dependent stories without clearance labels', async () => {
+ const apiUrl = 'https://api.github.com/repos/' + repository;
+ const owner = { id: 11307166 };
+ const closeEvent = { event: 'closed', actor: { id: 41898282 }, commit_id: null };
+ const history = new Map();
+ const rows = [346, 347, 348, 349].map((number, index) => story(number, {
+  id: number + 1000, repository_url: apiUrl, assignees: [], updated_at: '2026-11-29T00:00:00Z',
+  labels: ['autonomy-ready', 'P0.0' + (index + 1)].map(name => ({ name })),
+  body: 'Dependencies: ' + (index ? '#' + (number - 1) : 'None') + '\n\n## Acceptance criteria\n- Verify delivery',
+ }));
+ const [foundation, first, second, third] = rows;
+ const links = new Map(rows.map((row, index) => [row.number, index ? [rows[index - 1]] : []]));
+ const events = row => row.labels.map(label => ({ label, actor: owner, event: 'labeled' }));
+ for (const row of rows) history.set(row.number, events(row));
+ const paths = /^\/issues\/(\d+)(.*)$/;
+ const gh = async path => rows.find(row => row.number === Number(paths.exec(path)[1]));
+ const paged = async path => {
+  const [, id, suffix] = paths.exec(path);
+  return suffix === '/events' ? history.get(Number(id)) : links.get(Number(id));
+ };
+ const read = (row, dependencyMode = 'native', readPages = paged) =>
+  readQueueApproval({ number: row.number, gh, paged: readPages, repository, dependencyMode });
+ const cycle = async () => {
+  const approved = await Promise.all(rows.filter(row => row.state === 'open').map(row => read(row)));
+  return selectReadyIssue(input({
+   dependencyMode: 'native', issues: approved.filter(row => row.approved).map(row => row.issue).reverse(),
+  })).issue;
+ };
+ const finish = row => {
+  row.state = 'closed';
+  row.state_reason = 'completed';
+  const digest = issueDigest(row);
+  row.body += '\n\n<!-- butterbox-autonomy-reconciled:v1 -->\n\n' + [
+   'Issue #' + row.number + ' · lease actions_123_1 · task test-task',
+   'PR #456 · head ' + baseSha + ' · squash ' + baseSha + ' · independent AI acceptance comment 12 · issue digest ' + digest,
+   'Development deployment dpl_fixture · status 12 · https://vercel.com/farbotkol/butterbox/deployment',
+   ...['verify', 'database-smoke', 'product-criteria'].map(check => check + ' https://github.com/' + repository + '/actions/runs/123/job/456'),
+   'Reconciliation https://github.com/' + repository + '/actions/runs/123',
+  ].join('\n');
+  history.get(row.number).push(closeEvent);
+ };
+
+ assert.equal(await cycle(), foundation.number);
+ assert.equal((await read(first)).approved, false);
+ assert.equal((await read(foundation, 'legacy')).approved, false);
+ const clearance = { name: 'dependencies-cleared' };
+ foundation.labels.push(clearance);
+ history.get(foundation.number).push({ label: clearance, event: 'labeled', actor: owner });
+ assert.equal((await read(foundation, 'legacy')).approved, true);
+ foundation.labels.pop();
+
+ foundation.state = 'closed';
+ foundation.state_reason = 'not_planned';
+ assert.equal(await cycle(), undefined);
+ foundation.state_reason = 'completed';
+ assert.equal(await cycle(), undefined);
+ finish(foundation);
+ const thirdBody = third.body;
+ third.body = third.body.replace('Dependencies: #348', 'Dependencies: None');
+ links.set(third.number, []);
+ assert.equal(await cycle(), first.number);
+ third.body = thirdBody;
+ links.set(third.number, [second]);
+ links.set(first.number, []);
+ assert.equal(await cycle(), undefined);
+ links.set(first.number, [foundation, foundation]);
+ assert.equal(await cycle(), undefined);
+ links.set(first.number, [{ ...foundation, repository_url: apiUrl + '-other' }]);
+ assert.equal(await cycle(), undefined);
+ links.set(first.number, [foundation]);
+ await assert.rejects(read(first, 'native', async path => {
+  if (path.endsWith('/blocked_by')) throw new Error('Dependency API unavailable');
+  return paged(path);
+ }), /Dependency API unavailable/);
+ const body = first.body;
+ first.body = body.replace(/^Dependencies:.*\n/, '');
+ assert.equal(await cycle(), undefined);
+ first.body = body;
+
+ const priority = history.get(first.number).pop();
+ history.get(first.number).push({ ...priority, actor: { id: 999 } });
+ assert.equal(await cycle(), undefined);
+ history.get(first.number).pop();
+ history.get(first.number).push(priority);
+ assert.equal(await cycle(), first.number);
+ finish(first);
+ assert.equal(await cycle(), second.number);
+ finish(second);
+ assert.equal(await cycle(), third.number);
+ finish(third);
+ assert.equal(await cycle(), undefined);
+});
+
+test('dependency mode supports explicit rollback and rejects invalid values', () => {
+ assert.equal(resolveDependencyMode(''), 'legacy');
+ assert.equal(resolveDependencyMode('legacy'), 'legacy');
+ assert.equal(resolveDependencyMode('native'), 'native');
+ assert.throws(() => resolveDependencyMode('automatic'), /Invalid BUTTERBOX_DEPENDENCY_MODE/);
 });

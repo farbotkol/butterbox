@@ -13,7 +13,7 @@ export function queuePriority(issue) {
   const [label, major, minor = '00'] = candidates[0].match(priorityPattern) ?? [];
   return label ? { label, major: Number(major), minor: Number(minor) } : null;
 }
-export function selectReadyIssue({issues, prs, activeTasks, lease, snapshotComplete=true, p0Only=false}={}) {
+export function selectReadyIssue({issues, prs, activeTasks, lease, snapshotComplete=true, p0Only=false, dependencyMode='legacy'}={}) {
   const blocked = reason => ({action:'REPORT_BLOCKED',reason});
   if (!snapshotComplete || !Array.isArray(issues) || !Array.isArray(prs) || !Array.isArray(activeTasks)) return blocked('Unverified or truncated GitHub snapshot');
   if (!lease || lease.state !== 'free') return blocked('Exclusive lease is held or unknown');
@@ -22,7 +22,7 @@ export function selectReadyIssue({issues, prs, activeTasks, lease, snapshotCompl
   const ready=issues.filter(i=>{
     if(!validId(i.number) || [268, 270].includes(i.number) || i.state !== 'open' || i.pull_request) return false;
     const tags=labels(i);
-    if(!queuePriority(i) || (p0Only && queuePriority(i).major !== 0) || !requiredLabels.every(label=>tags.has(label))) return false;
+    if(!queuePriority(i) || (p0Only && queuePriority(i).major !== 0) || !requiredQueueLabels(dependencyMode).every(label=>tags.has(label))) return false;
     if([...tags].some(t=>['blocked','hold','external','needs-owner','in-progress','parked','autonomy-parked'].includes(t))) return false;
     if(nonStories.test(i.title??'') || (i.assignees ?? []).length) return false;
     if(blockedTerms.test((i.title??'')+' '+(i.body??'').slice(0,2000))) return false;
@@ -36,13 +36,14 @@ export function selectReadyIssue({issues, prs, activeTasks, lease, snapshotCompl
   return {action:'SELECT_NEXT_READY', issue:ready[0].issue.number, title:ready[0].issue.title};
 }
 
-const requiredLabels = ['autonomy-ready', 'dependencies-cleared'];
+export const requiredQueueLabels = (mode = 'legacy') => mode === 'native'
+  ? ['autonomy-ready'] : ['autonomy-ready', 'dependencies-cleared'];
 
-export function ownerApprovedQueueLabels(events, ownerId, issue) {
+export function ownerApprovedQueueLabels(events, ownerId, issue, dependencyMode = 'legacy') {
   if (!Array.isArray(events) || !validId(ownerId)) return false;
   const priority = queuePriority(issue ?? { labels: ['p0'] });
   if (!priority) return false;
-  return [...requiredLabels, priority.label].every(label => {
+  return [...requiredQueueLabels(dependencyMode), priority.label].every(label => {
     const event = events.findLast(row =>
       ['labeled', 'unlabeled'].includes(row.event) && row.label?.name?.toLowerCase() === label
     );

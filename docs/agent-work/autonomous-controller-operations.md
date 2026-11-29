@@ -2,11 +2,39 @@
 
 ## Scope and safety
 
-The existing hourly controller observes open PRs and an exclusive Git annotated-tag lease. The opt-in autonomous dispatcher runs only when `BUTTERBOX_AUTONOMY_ENABLED=true` (repository Actions variable) and the `COPILOT_AGENT_USER_TOKEN` Actions secret is present. It only runs against `copilot/Development`; it never runs for PRs.
+The scheduled controller observes open PRs and an exclusive Git annotated-tag lease. The opt-in autonomous dispatcher runs only when `BUTTERBOX_AUTONOMY_ENABLED=true` (repository Actions variable) and the `COPILOT_AGENT_USER_TOKEN` Actions secret is present. It only runs against `copilot/Development`; it never runs for PRs.
 
-Queue eligibility is strict: a GitHub Issue must be open, contain `## Acceptance criteria`, carry `autonomy-ready`, `dependencies-cleared`, and one priority from
-`P0.00` through `P10.99` (case-insensitive, with `P0` through `P10`
-accepted as aliases for the corresponding .00 values), and have no blocked/hold/external indicators. Epic, parent DEV-FACTORY, Xero #268/#270 dependent and existing-PR work is not eligible. The controller verifies that the owner applied each current queue label, checks GitHub's linked blockers for completed closure, and excludes assigned issues.
+Queue eligibility requires an open story, `## Acceptance criteria`,
+owner-applied `autonomy-ready` and exactly one owner-applied priority from
+`P0.00` through `P10.99` (case-insensitive, including the whole-number
+aliases). Existing holds, assignments and scope checks also apply.
+
+### Native issue dependencies
+
+Set the repository Actions variable `BUTTERBOX_DEPENDENCY_MODE` to `native`
+after the controller change has merged into `copilot/Development`. Verify the
+delivery lease ref `refs/tags/butterbox-controller-active` is absent and the
+controller and Agent Merge repair have no active runs before changing modes.
+Check the most recent controller summary for competing writers. Leave the
+existing scheduler and autonomy and repair settings in place.
+
+In native mode, record prerequisites in the issue body on a line such as
+`Dependencies: #346, #347`, then configure exactly those **Blocked by** links
+in GitHub. For an explicitly dependency-free story, use `Dependencies: None`
+and an empty Blocked by list. The controller also reads the declaration
+on the parent line of the #345 stories. Missing, malformed, duplicate or
+mismatched declarations and links block selection. A prerequisite must be
+closed as completed with the controller's closure event and delivery audit.
+For product stories the audit records the PR, required CI, independent
+acceptance and verified Development deployment. The controller rechecks
+eligibility each scheduled cycle and again after acquiring the delivery lease.
+
+For rollback, set `BUTTERBOX_DEPENDENCY_MODE` to `legacy` (also the unset
+default) during an idle transition. Legacy mode requires the owner's
+`dependencies-cleared` label and checks the completion state of linked
+blockers as before. Keep the native links in GitHub for rollback and future
+re-enablement. For the historical two-task procedure below use legacy mode
+because those proof stories predate explicit dependency declarations.
 
 Before launching, the dispatcher fetches paginated GitHub Issues and open Development PRs plus Copilot task list. It refuses to start if any Development PR or active Copilot task exists. It rechecks live state, atomically acquires the same proven Git ref lease, checks again, then uses GitHub's documented `POST /agents/repos/{owner}/{repo}/tasks` endpoint with `base_ref=copilot/Development` and confirms the returned ID using `GET`. If the final preflight detects a state change before POST, the run releases its unused lease. If POST or GET is ambiguous, the lease is **retained** and no automatic retry is attempted.
 
@@ -14,12 +42,12 @@ Before launching, the dispatcher fetches paginated GitHub Issues and open Develo
 
 Keep the repository variable off while verifying access. Use the approved user credential for a read-only `GET /agents/repos/farbotkol/butterbox/tasks` and confirm the account's Copilot seat and repository policy separately. A successful GET establishes read access only. Keep expiring app credentials and any refresh material in the approved secret store. The current workflow reads `COPILOT_AGENT_USER_TOKEN` and has no token refresh mechanism.
 
-**Controlled unattended scope.** The dispatcher ranks the open, approved queue
-by major priority, minor priority and issue number and repeats that evaluation
-after reserving a lease. Task creation remains limited to historical proofs
-#305 and #306. If a product issue ranks first, the evaluation reports that
-product acceptance and owner review are pending before taking a lease.
-Each issue permits one fixed Markdown file with exact bytes. The controller
+The dispatcher ranks the approved queue by major priority, minor priority and
+issue number. Product stories need a verified work area and must pass independent
+acceptance, required CI, protected merge and Development deployment verification.
+
+**Historical acceptance proofs.** For #305 and #306, each issue permits one
+fixed Markdown file with exact bytes. The controller
 checks the exact lease marker against independently fetched task and session
 records, finds the sole GitHub PR artifact, and verifies the session head,
 canonical issue and proof markers, and PR diff. It requires the latest
@@ -80,10 +108,9 @@ existing requirements for other PRs.
    [repository settings](https://github.com/farbotkol/butterbox/settings/variables/actions).
    Add or edit the repository variable `BUTTERBOX_AUTONOMY_ENABLED` with
    value `true`. Leave secrets as configured. Select the **Butterbox
-   action-based delivery controller (phase 1)** workflow. Wait for the hourly
-   schedule, or tap **Run workflow**, choose `copilot/Development` and tap
+   action-based delivery controller (phase 1)** workflow. Wait for the next scheduled run, or tap **Run workflow**, choose `copilot/Development` and tap
    **Run workflow** to start the first controller evaluation. Leave subsequent
-   transitions and selection to the hourly schedule.
+   transitions and selection to the scheduler.
 4. In each run's **Summary**, track #305's `LEASE_ACQUIRED`, `COPILOT_LAUNCHED`,
    `PR_READY`, `MERGE_CONFIRMED`, `ISSUE_RECONCILED` and `LEASE_RELEASED`.
    Match the task ID, completed session IDs, PR, exact head SHA, check links,
