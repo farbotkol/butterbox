@@ -153,7 +153,7 @@ async function main() {
   const comment = async (number, body) => {
     const endpoint = '/issues/' + number + '/comments';
     const response = await request('https://api.github.com/repos/' + repo + endpoint, {
-      method: 'POST', headers: { ...headers, Authorization: 'Bearer ' + agentToken },
+      method: 'POST', headers: { ...headers, Authorization: 'Bearer ' + (process.env.BUTTERBOX_NATIVE_COMMENT_TOKEN || agentToken) },
       body: JSON.stringify({body}),
     });
     const saved = await apiResponse(response, { operation: 'GitHub native repair comment', endpoint });
