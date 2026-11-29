@@ -140,6 +140,7 @@ jobs:
           COPILOT_AGENT_USER_TOKEN: ${{ secrets.COPILOT_AGENT_USER_TOKEN }}
           BUTTERBOX_AUTONOMY_ENABLED: ${{ vars.BUTTERBOX_AUTONOMY_ENABLED }}
           BUTTERBOX_WORKFLOW_APPROVAL_ENABLED: ${{ vars.BUTTERBOX_WORKFLOW_APPROVAL_ENABLED }}
+          BUTTERBOX_REPAIR_MODE: ${{ vars.BUTTERBOX_REPAIR_MODE }}
         run: node tools/delivery-controller/run-autonomy.mjs
 
   recover-pre-dispatch:

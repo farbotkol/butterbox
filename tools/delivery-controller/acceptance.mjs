@@ -121,7 +121,7 @@ export async function openDevelopmentPRs(paged, repository) {
 }
 
 export async function advanceAcceptance({ repository, gh, paged, tasksApi, leaseApi, lease, runId, report,
-  approval, repairBusy, readyPull, closingIssues, infer, assessor, repair, now = Date.now, mergedRecovery = 'none' }) {
+  approval, repairBusy, readyPull, closingIssues, infer, assessor, repair, nativeRepairControl, now = Date.now, mergedRecovery = 'none' }) {
   assert(['none', 'verify', 'release'].includes(mergedRecovery), 'Invalid merged recovery mode');
   const release = () => releaseLease(leaseApi, {
     runId: lease.runId, expectedTagSha: lease.tagSha, confirmedWriterStopped: true, compareAndDelete: true,
@@ -383,6 +383,19 @@ export async function advanceAcceptance({ repository, gh, paged, tasksApi, lease
       assert(String(run.id) === runId && run.head_sha === head && ['pull_request', 'workflow_dispatch'].includes(run.event) &&
         run.path === '.github/workflows/product-criteria.yml' && run.head_repository?.full_name === repository,
       'Exact-head product criteria check is not from the expected workflow');
+    }
+    // Disarm native repair before acceptance. Re-enter on the next cycle so
+    // the existing full writer inventory and exact-head checks run again.
+    if (product && pr.state === 'open' && nativeRepairControl) {
+      const configuration = await nativeRepairControl(number, 'GET');
+      if (configuration !== null) {
+        await confirm(true);
+        await nativeRepairControl(number, 'DELETE');
+        if (await nativeRepairControl(number, 'GET') !== null)
+          throw new Error('Native repair disarm not confirmed; retain lease');
+        report('NATIVE_REPAIR_DISARMED #' + lease.issue + ' PR #' + number);
+        return;
+      }
     }
     const readAcceptance = ai => productAcceptance({ gh, paged, infer: ai, lease, pr, scope, files, ci: evidence, context: issue.title, assessor,
       boundary: pr.merged === true ? mergedAt : now() });
