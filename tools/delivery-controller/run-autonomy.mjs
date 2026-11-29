@@ -2,7 +2,7 @@ import { readQueueApproval, resolveDependencyMode } from './queue-dependencies.m
 import { withFactoryHealth } from './factory-health.mjs';
 import { apiResponse, responseFailure } from './api-response.mjs';
 import { recordRecoverySource, recoveryInstructions } from './parked-product.mjs';
-import { repairMode, nativeRepair } from './native-repair.mjs';
+import { repairMode, nativeRetry, nativeLimits } from './native-repair.mjs';
 import { repairProduct } from './product-repair.mjs';
 import { copilotAssessment, copilotRepair, verifyAssessmentConnectivity } from './copilot-cli.mjs';
 import { inferProductAcceptance } from './product-acceptance.mjs';
@@ -149,8 +149,20 @@ async function main() {
     if (method === 'GET' && response.status === 404) return null;
     return apiResponse(response, { operation: 'GitHub Agent Merge ' + method, endpoint, ack: method === 'DELETE' });
   };
+  const limits = nativeLimits(process.env);
+  const comment = async (number, body) => {
+    const endpoint = '/issues/' + number + '/comments';
+    const response = await request('https://api.github.com/repos/' + repo + endpoint, {
+      method: 'POST', headers: { ...headers, Authorization: 'Bearer ' + agentToken },
+      body: JSON.stringify({body}),
+    });
+    const saved = await apiResponse(response, { operation: 'GitHub native repair comment', endpoint });
+    if (saved.user?.id !== ownerId || saved.body !== body || !Number.isSafeInteger(saved.id))
+      throw Object.assign(new Error('Native repair comment owner identity unconfirmed'), {code:'CONTROLLER_API'});
+    return saved;
+  };
   const repair = input => mode === 'disabled' ? 'waiting' : mode === 'native'
-    ? nativeRepair({ ...input, agentMerge, report }) : repairProduct({ ...input, gh, paged, report,
+    ? nativeRetry({ ...input, agentMerge, report, comment, limits }) : repairProduct({ ...input, gh, paged, report,
     logs: jobId => downloadJobLog({ repository: repo, jobId, token: ghToken }),
     propose: (diagnostic, attempt) => copilotRepair({
       repository: repo, token: ghToken, head: input.pr.head.sha, scope: input.scope, diagnostic, attempt, report,
