@@ -1,6 +1,7 @@
 import { withFactoryHealth } from './factory-health.mjs';
 import { apiResponse, responseFailure } from './api-response.mjs';
 import { recordRecoverySource, recoveryInstructions } from './parked-product.mjs';
+import { repairMode, nativeRepair } from './native-repair.mjs';
 import { repairProduct } from './product-repair.mjs';
 import { copilotAssessment, copilotRepair, verifyAssessmentConnectivity } from './copilot-cli.mjs';
 import { inferProductAcceptance } from './product-acceptance.mjs';
@@ -136,7 +137,19 @@ async function main() {
       { title: issue.title, body: issue.body, candidates }, { token: ghToken, operation: 'Scope planning' });
     return Array.isArray(result.paths) && result.paths.every(path => candidates.includes(path) && !path.startsWith('supabase/')) ? result.paths : null;
   }
-  const repair = input => repairProduct({ ...input, gh, paged, report,
+  const mode = repairMode(process.env.BUTTERBOX_REPAIR_MODE);
+  const agentMerge = async (number, method, body) => {
+    if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid Agent Merge PR number');
+    const endpoint = '/agents/repos/' + repo + '/pulls/' + number + '/agent-merge';
+    const response = await request('https://api.github.com' + endpoint, {
+      method, headers: { ...headers, Authorization: 'Bearer ' + agentToken, 'X-GitHub-Api-Version': '2026-03-10' },
+      body: body && JSON.stringify(body),
+    });
+    if (method === 'GET' && response.status === 404) return null;
+    return apiResponse(response, { operation: 'GitHub Agent Merge ' + method, endpoint, ack: method === 'DELETE' });
+  };
+  const repair = input => mode === 'disabled' ? 'waiting' : mode === 'native'
+    ? nativeRepair({ ...input, agentMerge, report }) : repairProduct({ ...input, gh, paged, report,
     logs: jobId => downloadJobLog({ repository: repo, jobId, token: ghToken }),
     propose: (diagnostic, attempt) => copilotRepair({
       repository: repo, token: ghToken, head: input.pr.head.sha, scope: input.scope, diagnostic, attempt, report,
@@ -310,13 +323,13 @@ async function main() {
     },
     advance: () => runAcceptanceCycle({ repository: repo, gh, paged, tasksApi, leaseApi, runId, report,
       approval, repairBusy, readyPull, closingIssues, infer, assessor: 'copilot-cli-independent-v1', planScope,
-      repair, recoverySource: issue => recoveryInstructions(paged, issue), p0Only: true }),
+      repair, nativeRepairControl: mode === 'native' ? agentMerge : undefined, recoverySource: issue => recoveryInstructions(paged, issue), p0Only: true }),
   });
   if (!healthy) process.exitCode = 1;
 }
 
 export async function runAcceptanceCycle({ repository, gh, paged, tasksApi, leaseApi, runId, report, approval,
-  repairBusy, readyPull, closingIssues, infer, assessor, planScope, repair, recoverySource, p0Only = false }) {
+  repairBusy, readyPull, closingIssues, infer, assessor, planScope, repair, nativeRepairControl, recoverySource, p0Only = false }) {
   const current = await readLease(leaseApi);
   if (current) {
     if (p0Only && !/^p0(?:\.\d{2})?$/.test(current.priority ?? '')) {
@@ -326,7 +339,7 @@ export async function runAcceptanceCycle({ repository, gh, paged, tasksApi, leas
     report('LEASE_HELD issue #' + current.issue + ' run ' + current.runId +
       ' age ' + ((Date.now() - Date.parse(current.startedAt)) / 3600000).toFixed(1) + 'h');
     const outcome = await advanceAcceptance({ repository, gh, paged, tasksApi, leaseApi, lease: current, runId, report,
-      approval, repairBusy, readyPull, closingIssues, infer, assessor, repair });
+      approval, repairBusy, readyPull, closingIssues, infer, assessor, repair, nativeRepairControl });
     if (outcome !== 'released' || current.runId === runId) return;
   }
 
