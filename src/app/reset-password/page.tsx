@@ -17,7 +17,7 @@ export default async function ResetPasswordPage({ searchParams }: ResetPasswordP
 
   return (
     <AuthLayout>
-      <h2 className="font-display text-[28px] font-semibold leading-tight text-ocean">Choose a new password</h2>
+      <h1 className="font-display text-[28px] font-semibold leading-tight text-ocean">Choose a new password</h1>
       <p className="mt-2 text-sm leading-6 text-muted">
         Use at least 10 characters for your Butterbox account.
       </p>

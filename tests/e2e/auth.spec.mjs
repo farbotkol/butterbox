@@ -146,6 +146,71 @@ async function signIn(page, email, password) {
   ]);
 }
 
+test("sign-in action and recovery guidance fit narrow mobile entry states", async ({ page }) => {
+  await page.goto("/login");
+  await expect(page.getByRole("heading", { name: "Welcome to Butterbox", level: 1 })).toBeVisible();
+  const signInButton = page.getByRole("button", { name: "Sign in", exact: true });
+
+  for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await expect(signInButton).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      `${viewport.width}px has no horizontal overflow`).toBe(true);
+  }
+
+  const showcase = process.env.NEXT_PUBLIC_BUTTERBOX_SHOWCASE === "true";
+  if (showcase) {
+    await expect(page.getByText(/public demo uses pre-provisioned fictional accounts/)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Create account" })).toHaveCount(0);
+  } else {
+    await expect(page.getByRole("link", { name: "Create account" })).toBeVisible();
+  }
+
+  await page.goto("/login?error=credentials");
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Check your email and password");
+  if (!showcase) {
+    await expect(alert.getByRole("link", { name: "reset your password" })).toHaveAttribute(
+      "href", "/forgot-password",
+    );
+  } else {
+    await expect(alert.getByRole("link")).toHaveCount(0);
+  }
+});
+
+test("recovery, invitation, kiosk and empty entry states reflow on small phones", async ({ page }) => {
+  const states = [
+    ["/signup", "Create your account"],
+    ["/forgot-password?error=link", "Reset your password"],
+    ["/reset-password", "Choose a new password"],
+    ["/invitations/invalid", "Your staff invitation"],
+    ["/kiosk?error=activation", "Venue clock kiosk"],
+    ["/issue-364-not-found", "Page not found"],
+  ];
+
+  for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const [path, heading] of states) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { name: heading, level: 1 })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        `${path} has no horizontal overflow at ${viewport.width}px`).toBe(true);
+      if (path.startsWith("/forgot-password")) {
+        await expect(page.getByRole("alert")).toContainText("reset link has expired");
+        await expect(page.getByRole("button", { name: "Send reset link" })).toBeVisible();
+      } else if (path.startsWith("/reset-password")) {
+        await expect(page.getByRole("link", { name: "Request another reset link" })).toBeVisible();
+      } else if (path.startsWith("/invitations")) {
+        await expect(page.getByRole("alert")).toContainText("ask your manager for a new email");
+      } else if (path.startsWith("/kiosk")) {
+        await expect(page.getByRole("alert")).toContainText("ask an owner for a new one");
+      } else if (heading === "Page not found") {
+        await expect(page.getByRole("link", { name: "Go to dashboard" })).toBeVisible();
+      }
+    }
+  }
+});
+
 test("owner demand history imports preserve provenance, isolation and accessibility", async ({ page, browser }) => {
   test.setTimeout(240_000);
   const { sql } = await disposableDatabase(process.env.BUTTERBOX_TEST_DB_CONTAINER, apiUrl);
