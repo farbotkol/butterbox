@@ -73,7 +73,7 @@ export function MainNavigation({ role, businessId, venueId }: { role: string; bu
           </div>
         );
       })}
-      <div className="border-t border-line pt-2">{renderItem(helpNavigation)}</div>
+      <div className="border-t border-line pt-2">{renderItem(helpNavigation, suppressCurrent)}</div>
     </>
   );
 
@@ -89,9 +89,6 @@ export function MainNavigation({ role, businessId, venueId }: { role: string; bu
         {renderGroups("desktop")}
       </div>
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(24,40,43,0.08)] md:hidden">
-        <div id={panelId} className={`${open ? "block" : "hidden"} absolute inset-x-0 bottom-full max-h-[65vh] space-y-4 overflow-y-auto overscroll-contain border-t border-line bg-white px-3 py-4 shadow-[0_-8px_24px_rgba(24,40,43,0.08)]`}>
-          {renderGroups("mobile", true)}
-        </div>
         <div className={`grid ${mobile.items.length === 3 ? "grid-cols-4" : "grid-cols-5"} gap-1 px-2 pt-2`}>
           {mobile.items.map((item) => {
             const Icon = icons[item.icon];
@@ -113,6 +110,9 @@ export function MainNavigation({ role, businessId, venueId }: { role: string; bu
             {mobile.overflowIcon === "more" ? <Ellipsis size={19} aria-hidden="true" /> : <UserRound size={19} aria-hidden="true" />}
             <span>{mobile.overflowLabel}</span>
           </button>
+        </div>
+        <div id={panelId} className={`${open ? "block" : "hidden"} absolute inset-x-0 bottom-full max-h-[65vh] space-y-4 overflow-y-auto overscroll-contain border-t border-line bg-white px-3 py-4 shadow-[0_-8px_24px_rgba(24,40,43,0.08)]`}>
+          {renderGroups("mobile", true)}
         </div>
       </div>
     </nav>

@@ -13526,6 +13526,17 @@ for (const width of [320, 375, 390, 768, 1024, 1440]) {
         await page.keyboard.press("Escape");
         await expect(menu).toHaveAttribute("aria-expanded", "false");
         await expect(menu).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(menu).toHaveAttribute("aria-expanded", "true");
+        await page.keyboard.press("Tab");
+        await expect(nav.getByRole("link", { name: "Dashboard", exact: true })).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(menu).toBeFocused();
+        await page.goto(`/help?business=${businessId}&contextVenue=${venueId}`);
+        await openMainNavigation(page);
+        await expect(menu).toHaveAttribute("aria-current", "page");
+        expect(await nav.getByRole("link", { name: "Help", exact: true }).getAttribute("aria-current"))
+          .toBeNull();
         await openMainNavigation(page);
       } else {
         await expect(menu).toBeHidden();
