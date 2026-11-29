@@ -453,3 +453,34 @@ test('native repair mode is explicit and never silently falls back to legacy', a
   await assert.rejects(nativeRepair({ ...input, agentMerge: async () => { throw new Error('403'); } }), /403/);
   await assert.rejects(nativeRepair({ ...input, agentMerge: async () => ({ allowed_actions: ['resolve_merge_conflicts'] }) }), /Unexpected/);
 });
+
+test('native retry limits default to five cycles, one hour idle, six hours maximum', async () => {
+  const { nativeLimits } = await import('../tools/delivery-controller/native-repair.mjs');
+  assert.deepEqual(nativeLimits(), { attempts:5, idle:3600000, window:21600000 });
+  assert.equal(nativeLimits({BUTTERBOX_NATIVE_REPAIR_MAX_ATTEMPTS:'3'}).attempts,3);
+  assert.throws(()=>nativeLimits({BUTTERBOX_NATIVE_REPAIR_IDLE_MINUTES:'-1'}));
+});
+
+test('native retry requests a single scoped Copilot comment and reserves before mutation', async () => {
+  const { nativeRetry, nativeLimits } = await import('../tools/delivery-controller/native-repair.mjs');
+  const clock = Date.parse('2026-11-29T06:00:00Z');
+  const sha = 'a'.repeat(40);
+  const repo = 'farbotkol/butterbox';
+  const branch = 'copilot/test';
+  const history = [], comments = [];
+  const input = { pr:{number:375,head:{sha,ref:branch,repo:{full_name:repo}}},
+    lease:{issue:348,tagSha:'b'.repeat(40),startedAt:new Date(clock-7200000).toISOString()},
+    scope:{paths:['src/app/roster']}, limits:nativeLimits(), now:()=>clock,
+    checks:{check_runs:[{id:1,name:'verify',head_sha:sha,app:{id:15368},status:'completed',conclusion:'failure'}]},
+    paged:async()=>history, confirm:async()=>{}, report:()=>{},
+    gh:async(path,method,payload)=>{
+      if(method==='POST'){const row={user:{id:41898282},body:payload.body};history.push(row);return row;}
+      return {total_count:1,workflow_runs:[{name:'Agent Merge on PR #375',head_branch:branch,head_repository:{full_name:repo},actor:{login:'Copilot'},status:'completed',updated_at:new Date(clock-7200000).toISOString()}]};
+    }, agentMerge:async()=>null, comment:async(number,body)=>{assert.equal(history.length,1);comments.push(body);}
+  };
+  assert.equal(await nativeRetry(input),'started');
+  assert.equal(comments.length,1);
+  assert(comments[0].startsWith('@copilot'));
+  assert.equal(await nativeRetry(input),'waiting');
+  assert.equal(comments.length,1);
+});
