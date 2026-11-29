@@ -606,6 +606,19 @@ test("shift conversations preserve participant privacy and accessible in-app his
       "anonymous conversation redirects should settle without a login reload loop").toBeLessThan(5);
     await signIn(page, `conversation-ui-manager-${suffix}@example.test`, password);
     await page.goto(`/roster?week=2032-04-05&business=${businessId}&venue=${venueId}&department=all`);
+    for (const viewport of [{ width: 320, height: 640 }, { width: 768, height: 1024 }, { width: 1280, height: 800 }]) {
+      await page.setViewportSize(viewport);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      const phone = viewport.width < 640;
+      const grid = phone ? page.getByRole("region", { name: "Roster agenda" }) : page.locator("table").first();
+      const gridTop = await grid.evaluate((element) => element.getBoundingClientRect().top);
+      expect(gridTop).toBeLessThan(viewport.height);
+      if (phone) {
+        const add = page.getByRole("link", { name: "Add a shift" }).first();
+        await expect(add).toBeInViewport();
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.locator(`#roster-shift-${shiftId}`).getByRole("link", { name: /Discuss shift for Conversation worker: Server/ }).click();
     await expect(page.getByRole("heading", { name: "Shift conversations", exact: true })).toBeVisible();
     await expect(page.getByText("No messages yet. Start the conversation below.")).toBeVisible();
