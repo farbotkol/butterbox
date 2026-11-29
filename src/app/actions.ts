@@ -37,6 +37,7 @@ import {
 import { isRosterWeek, rosterCopyError, type RosterCopyState } from "@/lib/roster-copy";
 import { parseRosterWeekInput, parseRosterWeekSettings } from "@/lib/roster-planning";
 import { isRosterTimestamp } from "@/lib/roster-quick-changes";
+import { matchesRosterSearch } from "@/lib/roster-view";
 import { parseRosterPublicationMode, rosterReviewFailureCode } from "@/lib/roster-review";
 import { validateShiftForm, type ShiftFormState } from "@/lib/shift-form";
 import { localDateTimeAsUtc, offerFailureCode, responseFailureCode } from "@/lib/shift-offers";
@@ -2702,6 +2703,7 @@ export async function saveShiftAction(_previous: ShiftFormState, formData: FormD
   const venueIds = uuidList(formData, "venue_id", 1);
   const departmentIds = uuidList(formData, "department_id", 1);
   const shiftIds = uuidList(formData, "shift_id", 1);
+  const expectedUpdatedAt = singleFormString(formData, "expected_updated_at");
   const editing = Boolean(shiftIds?.length);
   const values = {
     role: text(formData, "role_title", 1000),
@@ -2724,6 +2726,31 @@ export async function saveShiftAction(_previous: ShiftFormState, formData: FormD
   }
   if (Object.keys(state.errors).length > 0) return state;
   const departmentId = departmentIds[0];
+
+  if (editing) {
+    if (!expectedUpdatedAt || !isRosterTimestamp(expectedUpdatedAt)) {
+      state.errors.form = "The draft version is missing. Reload the roster before saving.";
+      return state;
+    }
+    const { data: currentShift, error: currentShiftError } = await workspace.supabase.from("shifts")
+      .select("updated_at,is_published")
+      .eq("business_id", workspace.business.id)
+      .eq("venue_id", workspace.venue.id)
+      .eq("department_id", departmentId)
+      .eq("id", shiftIds[0])
+      .maybeSingle();
+    if (currentShiftError) {
+      console.error("Could not verify the draft shift version.", {
+        code: currentShiftError.code, message: currentShiftError.message,
+      });
+      state.errors.form = "We couldn't verify this draft. Reload the roster before saving.";
+      return state;
+    }
+    if (!currentShift || currentShift.is_published || currentShift.updated_at !== expectedUpdatedAt) {
+      state.errors.form = "This draft changed since you opened it. Reload the roster before saving.";
+      return state;
+    }
+  }
 
   const shiftDetails = {
     p_business_id: workspace.business.id,
@@ -2785,8 +2812,66 @@ export async function saveShiftAction(_previous: ShiftFormState, formData: FormD
   }
   const savedWeek = getWeekStart(values.start.slice(0, 10), workspace.venue.timezone);
   const created = !editing && typeof result.data === "string"
-    ? `&created=${encodeURIComponent(result.data)}` : "";
-  redirect(`/roster?week=${encodeURIComponent(savedWeek)}&venue=${encodeURIComponent(workspace.venue.id)}&department=${encodeURIComponent(departmentId)}${collapsedRosterQuery(formData)}&saved=${editing ? "edited" : "1"}${created}`);
+    ? result.data : undefined;
+  const returnDepartments = formData.getAll("return_department");
+  const returnDepartment = returnDepartments.length === 1 && typeof returnDepartments[0] === "string" &&
+    (returnDepartments[0] === "all" || Boolean(parseBusinessId(returnDepartments[0])))
+    ? returnDepartments[0] : departmentId;
+  const destination = new URLSearchParams({
+    business: workspace.business.id,
+    week: savedWeek,
+    venue: workspace.venue.id,
+    department: returnDepartment,
+    saved: editing ? "edited" : "1",
+  });
+  if (created) destination.set("created", created);
+  const dayValues = formData.getAll("day");
+  const day = dayValues.length === 1 && typeof dayValues[0] === "string" ? dayValues[0] : "";
+  const dayTimestamp = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : Number.NaN;
+  if (Number.isFinite(dayTimestamp) && new Date(dayTimestamp).toISOString().slice(0, 10) === day &&
+    day === values.start.slice(0, 10) && getWeekStart(day, workspace.venue.timezone) === savedWeek) {
+    destination.set("day", day);
+  }
+  const searchValues = formData.getAll("q");
+  const search = searchValues.length === 1 && typeof searchValues[0] === "string" ? searchValues[0] : "";
+  const savedShiftId = shiftIds?.[0] ?? created;
+  if (search.length > 0 && search.length <= 100 && savedShiftId) {
+    let assignedEmployeeId = values.employee && values.employee !== "auto" ? values.employee : null;
+    if (values.employee === "auto") {
+      const { data: savedShift, error: savedShiftError } = await workspace.supabase.from("shifts")
+        .select("employee_id")
+        .eq("business_id", workspace.business.id)
+        .eq("venue_id", workspace.venue.id)
+        .eq("department_id", departmentId)
+        .eq("id", savedShiftId)
+        .maybeSingle();
+      if (savedShiftError) {
+        console.error("Could not verify the saved shift search context.", {
+          code: savedShiftError.code, message: savedShiftError.message,
+        });
+      } else {
+        assignedEmployeeId = savedShift?.employee_id ?? null;
+      }
+    }
+    if (!assignedEmployeeId) {
+      if (!values.employee) destination.set("q", search);
+    } else {
+      const { data: employee, error: employeeError } = await workspace.supabase.from("employees")
+        .select("name")
+        .eq("business_id", workspace.business.id)
+        .eq("venue_id", workspace.venue.id)
+        .eq("id", assignedEmployeeId)
+        .maybeSingle();
+      if (employeeError) {
+        console.error("Could not verify the saved shift search context.", {
+          code: employeeError.code, message: employeeError.message,
+        });
+      } else if (employee && matchesRosterSearch(employee.name, search)) {
+        destination.set("q", search);
+      }
+    }
+  }
+  redirect(`/roster?${destination}${collapsedRosterQuery(formData)}#roster-shift-${encodeURIComponent(savedShiftId ?? "")}`);
 }
 
 export async function copyRosterWeekAction(_previous: RosterCopyState, formData: FormData): Promise<RosterCopyState> {
