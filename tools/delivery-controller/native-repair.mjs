@@ -60,7 +60,7 @@ export async function nativeRetry(input) {
   const head = pr.head.sha;
   const route = '/issues/' + lease.issue + '/comments';
   const history = (await paged(route)).filter(row => row.user?.id === bot && row.body?.startsWith(marker))
-    .map(row => JSON.parse(row.body.slice(marker.length))).filter(row => row.lease === lease.tagSha);
+    .map(row => JSON.parse(row.body.slice(marker.length))).filter(row => row.lease === lease.tagSha).sort((a,b)=>a.attempt-b.attempt);
   if (history.some((row,i) => row.pr !== pr.number || !/^[a-f0-9]{40}$/.test(row.head) ||
     !Number.isSafeInteger(row.at) || row.at > now() || row.attempt !== i+1))
     throw new Error('Invalid native repair history');
@@ -68,8 +68,9 @@ export async function nativeRetry(input) {
   const latest = [...new Map(rows.sort((a,b)=>a.id-b.id).map(row=>[row.name,row])).values()];
   if (latest.some(row => row.status !== 'completed')) return 'validation-active';
   const failed = latest.filter(row => ['failure','timed_out','cancelled','startup_failure'].includes(row.conclusion));
-  const runs = await paged('/actions/runs?branch=' + encodeURIComponent(pr.head.ref) + '&event=dynamic').catch(error => { throw error; });
-  if (!Array.isArray(runs)) throw new Error('Incomplete native repair inventory');
+  const snapshot = await gh('/actions/runs?branch=' + encodeURIComponent(pr.head.ref) + '&event=dynamic&per_page=100');
+  const runs = snapshot.workflow_runs;
+  if (!Array.isArray(runs) || snapshot.total_count !== runs.length) throw new Error('Incomplete native repair inventory');
   const native = runs.filter(row => row.name === 'Agent Merge on PR #' + pr.number && row.head_branch === pr.head.ref &&
     row.head_repository?.full_name === pr.head.repo.full_name && row.actor?.login === 'Copilot');
   if (native.some(row=>row.status !== 'completed')) return 'validation-active';
@@ -80,8 +81,8 @@ export async function nativeRetry(input) {
   const start = history[0]?.at ?? Date.parse(lease.startedAt);
   const progress = Math.max(start, ...native.map(row=>Date.parse(row.updated_at)).filter(Number.isFinite),
     ...latest.map(row=>Date.parse(row.completed_at)).filter(Number.isFinite), last?.at ?? 0);
-  if (last && now()-progress < limits.idle) return 'waiting';
-  if (!last && config !== null && now()-progress < limits.idle) return 'waiting';
+  if (now()-start < limits.window && last && now()-progress < limits.idle) return 'waiting';
+  if (now()-start < limits.window && !last && config !== null && now()-progress < limits.idle) return 'waiting';
   if (config !== null) {
     await confirm();
     await agentMerge(pr.number,'DELETE');
@@ -91,6 +92,7 @@ export async function nativeRetry(input) {
   }
   if (history.length >= limits.attempts || now()-start >= limits.window) return 'exhausted';
   if (!failed.length && !failure) return 'waiting';
+  if (!last && !native.length && !failure) return nativeRepair(input);
   await confirm();
   const record = { lease: lease.tagSha, pr: pr.number, head, at: now(), attempt: history.length+1 };
   const body = marker + JSON.stringify(record);
