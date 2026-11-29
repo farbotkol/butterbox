@@ -426,3 +426,30 @@ test('workflow approval watchdog only accepts exact same-repository bot-triggere
   assert.equal(await approveWorkflowRuns(input), false);
   assert.deepEqual(effects, ['confirmed', 'confirmed']);
 });
+
+test('native repair mode is explicit and never silently falls back to legacy', async () => {
+  const { repairMode, hasFailedCI, nativeRepair } = await import('../tools/delivery-controller/native-repair.mjs');
+  assert.equal(repairMode(''), 'legacy');
+  assert.equal(repairMode('native'), 'native');
+  assert.equal(repairMode('disabled'), 'disabled');
+  assert.throws(() => repairMode('typo'));
+  const sha = 'a'.repeat(40);
+  const row = { id: 1, name: 'verify', head_sha: sha, app: { id: 15368 }, status: 'completed', conclusion: 'failure' };
+  assert(hasFailedCI([row], sha));
+  assert.equal(hasFailedCI([row, { ...row, id: 2, conclusion: 'success' }], sha), false);
+  assert.equal(hasFailedCI([{ ...row, head_sha: 'b'.repeat(40) }], sha), false);
+  const effects = [];
+  const input = { pr: { number: 372, head: { sha } }, lease: { issue: 347 }, checks: { check_runs: [row] },
+    confirm: async () => effects.push('confirm'), report: () => {},
+    agentMerge: async (number, method, body) => {
+      effects.push([number, method, body]);
+      return method === 'GET' ? null : { allowed_actions: ['fix_ci'] };
+    } };
+  assert.equal(await nativeRepair(input), 'started');
+  assert.deepEqual(effects, ['confirm', [372, 'GET', undefined], 'confirm', [372, 'PUT', { allowed_actions: ['fix_ci'] }]]);
+  effects.length = 0;
+  assert.equal(await nativeRepair({ ...input, failure: 'Independent acceptance rejected' }), 'waiting');
+  assert.deepEqual(effects, []);
+  await assert.rejects(nativeRepair({ ...input, agentMerge: async () => { throw new Error('403'); } }), /403/);
+  await assert.rejects(nativeRepair({ ...input, agentMerge: async () => ({ allowed_actions: ['resolve_merge_conflicts'] }) }), /Unexpected/);
+});
