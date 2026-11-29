@@ -167,7 +167,7 @@ test("sign-in action and recovery guidance fit narrow mobile entry states", asyn
   }
 
   await page.goto("/login?error=credentials");
-  const alert = page.getByRole("alert");
+  const alert = page.getByRole("main").getByRole("alert");
   await expect(alert).toContainText("Check your email and password");
   if (!showcase) {
     await expect(alert.getByRole("link", { name: "reset your password" })).toHaveAttribute(
@@ -196,14 +196,14 @@ test("recovery, invitation, kiosk and empty entry states reflow on small phones"
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
         `${path} has no horizontal overflow at ${viewport.width}px`).toBe(true);
       if (path.startsWith("/forgot-password")) {
-        await expect(page.getByRole("alert")).toContainText("reset link has expired");
+        await expect(page.getByRole("main").getByRole("alert")).toContainText("reset link has expired");
         await expect(page.getByRole("button", { name: "Send reset link" })).toBeVisible();
       } else if (path.startsWith("/reset-password")) {
         await expect(page.getByRole("link", { name: "Request another reset link" })).toBeVisible();
       } else if (path.startsWith("/invitations")) {
-        await expect(page.getByRole("alert")).toContainText("ask your manager for a new email");
+        await expect(page.getByRole("main").getByRole("alert")).toContainText("ask your manager for a new email");
       } else if (path.startsWith("/kiosk")) {
-        await expect(page.getByRole("alert")).toContainText("ask an owner for a new one");
+        await expect(page.getByRole("main").getByRole("alert")).toContainText("ask an owner for a new one");
       } else if (heading === "Page not found") {
         await expect(page.getByRole("link", { name: "Go to dashboard" })).toBeVisible();
       }
