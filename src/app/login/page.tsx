@@ -41,7 +41,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
       <div className="mb-7 flex h-11 w-11 items-center justify-center rounded-xl bg-soft-sea text-ocean">
         <LockKeyhole size={20} aria-hidden="true" />
       </div>
-      <h2 className="font-display text-[28px] font-semibold leading-tight text-ocean">Welcome to Butterbox</h2>
+      <h1 className="font-display text-[28px] font-semibold leading-tight text-ocean">Welcome to Butterbox</h1>
       <p className="mt-2 text-sm leading-6 text-muted">
         Your team, rosters and timesheets, all in one place.
       </p>
@@ -54,7 +54,15 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
       )}
       {params.error && (
         <FeedbackNotice kind="error" className="mt-5 border border-red-200 px-4 py-3 text-sm">
-          {errors[params.error] ?? "Something went wrong. Please try again."}
+          {params.error === "credentials" && !publicShowcase ? (
+            <>
+              We couldn&apos;t sign you in. Check your email and password, or{" "}
+              <Link href="/forgot-password" className="font-semibold underline underline-offset-2">
+                reset your password
+              </Link>
+              .
+            </>
+          ) : errors[params.error] ?? "Something went wrong. Please try again."}
         </FeedbackNotice>
       )}
       {params.error === "signout" && (

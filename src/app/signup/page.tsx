@@ -27,7 +27,7 @@ export default async function SignupPage({ searchParams }: SignupPageProps) {
       <div className="mb-7 flex h-11 w-11 items-center justify-center rounded-xl bg-soft-sea text-ocean">
         <UserRoundPlus size={20} aria-hidden="true" />
       </div>
-      <h2 className="font-display text-[28px] font-semibold leading-tight text-ocean">Create your account</h2>
+      <h1 className="font-display text-[28px] font-semibold leading-tight text-ocean">Create your account</h1>
       <p className="mt-2 text-sm leading-6 text-muted">
         Start with your venue and bring your team together.
       </p>

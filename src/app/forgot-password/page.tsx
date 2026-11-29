@@ -13,7 +13,7 @@ export default async function ForgotPasswordPage({ searchParams }: ForgotPasswor
 
   return (
     <AuthLayout>
-      <h2 className="font-display text-[28px] font-semibold leading-tight text-ocean">Reset your password</h2>
+      <h1 className="font-display text-[28px] font-semibold leading-tight text-ocean">Reset your password</h1>
       <p className="mt-2 text-sm leading-6 text-muted">
         Enter the email address on your account and we&apos;ll send a reset link.
       </p>

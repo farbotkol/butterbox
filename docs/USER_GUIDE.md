@@ -191,7 +191,7 @@ error instead of treating missing data as completion.
   credentials deliberately do not identify whether an account exists.
 - The sign-in, registration and app navigation show the Butterbox Coastal Wave
   logo. The sign-in pages also show decorative coastal artwork, which screen
-  readers skip; on phones the artwork sits as a short band above the form.
+  readers skip; on phones the form appears before the short artwork band.
   Browsers and home-screen shortcuts use the matching Butterbox icon. The look
   follows an owner-approved design direction, and the final logo artwork is
   still awaiting owner review.
