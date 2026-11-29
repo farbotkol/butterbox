@@ -731,9 +731,13 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       ),
     }));
   const weekLabel = `${formatDay(week)} – ${formatDay(addDays(week, 6))}`;
-  const primaryAddHref = canManageSelectedDepartment && selectedDepartmentActive && selectedDepartment
+  const addDepartmentId = selectedDepartment
+    ? (canManageSelectedDepartment && selectedDepartmentActive ? selectedDepartment : undefined)
+    : [departments.find((department) => department.id === defaultDepartment), ...departments]
+        .find((department) => department?.active && canManageDepartment(department.id))?.id;
+  const primaryAddHref = addDepartmentId
     ? rosterCreateShiftHref(
-        week, selectedDepartment, collapsed, workspace.venue.id, workspace.business.id, selectedDay ?? week, "06:00",
+        week, addDepartmentId, collapsed, workspace.venue.id, workspace.business.id, selectedDay ?? week, "06:00",
       )
     : undefined;
   const copiedCount = params.copied && /^\d+$/.test(params.copied) &&
