@@ -140,6 +140,7 @@ jobs:
           COPILOT_AGENT_USER_TOKEN: ${{ secrets.COPILOT_AGENT_USER_TOKEN }}
           BUTTERBOX_AUTONOMY_ENABLED: ${{ vars.BUTTERBOX_AUTONOMY_ENABLED }}
           BUTTERBOX_WORKFLOW_APPROVAL_ENABLED: ${{ vars.BUTTERBOX_WORKFLOW_APPROVAL_ENABLED }}
+          BUTTERBOX_DEPENDENCY_MODE: ${{ vars.BUTTERBOX_DEPENDENCY_MODE }}
           BUTTERBOX_REPAIR_MODE: ${{ vars.BUTTERBOX_REPAIR_MODE }}
         run: node tools/delivery-controller/run-autonomy.mjs
 
@@ -167,6 +168,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           COPILOT_AGENT_USER_TOKEN: ${{ secrets.COPILOT_AGENT_USER_TOKEN }}
+          BUTTERBOX_DEPENDENCY_MODE: ${{ vars.BUTTERBOX_DEPENDENCY_MODE }}
           LEASE_RECOVERY: ${{ inputs.lease_recovery }}
           PARKED_ISSUE_NUMBER: ${{ inputs.parked_issue_number }}
           EXPECTED_LEASE_TAG_SHA: ${{ inputs.expected_lease_tag_sha }}

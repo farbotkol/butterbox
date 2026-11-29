@@ -4,9 +4,37 @@
 
 The existing hourly controller observes open PRs and an exclusive Git annotated-tag lease. The opt-in autonomous dispatcher runs only when `BUTTERBOX_AUTONOMY_ENABLED=true` (repository Actions variable) and the `COPILOT_AGENT_USER_TOKEN` Actions secret is present. It only runs against `copilot/Development`; it never runs for PRs.
 
-Queue eligibility is strict: a GitHub Issue must be open, contain `## Acceptance criteria`, carry `autonomy-ready`, `dependencies-cleared`, and one priority from
-`P0.00` through `P10.99` (case-insensitive, with `P0` through `P10`
-accepted as aliases for the corresponding .00 values), and have no blocked/hold/external indicators. Epic, parent DEV-FACTORY, Xero #268/#270 dependent and existing-PR work is not eligible. The controller verifies that the owner applied each current queue label, checks GitHub's linked blockers for completed closure, and excludes assigned issues.
+Queue eligibility requires an open story, `## Acceptance criteria`,
+owner-applied `autonomy-ready` and exactly one owner-applied priority from
+`P0.00` through `P10.99` (case-insensitive, including the whole-number
+aliases). Existing holds, assignments and scope checks also apply.
+
+### Native issue dependencies
+
+Set the repository Actions variable `BUTTERBOX_DEPENDENCY_MODE` to `native`
+after the controller change has merged into `copilot/Development`. Verify the
+delivery lease ref `refs/tags/butterbox-controller-active` is absent and the
+controller and Agent Merge repair have no active runs before changing modes.
+Check the most recent controller summary for competing writers. Leave the
+existing scheduler and autonomy and repair settings in place.
+
+In native mode, record prerequisites in the issue body on a line such as
+`Dependencies: #346, #347`, then configure exactly those **Blocked by** links
+in GitHub. For an explicitly dependency-free story, use `Dependencies: None`
+and an empty Blocked by list. The controller also reads the declaration
+on the parent line of the #345 stories. Missing, malformed, duplicate or
+mismatched declarations and links block selection. A prerequisite must be
+closed as completed with the controller's closure event and delivery audit.
+For product stories the audit records the PR, required CI, independent
+acceptance and verified Development deployment. The controller rechecks
+eligibility each scheduled cycle and again after acquiring the delivery lease.
+
+For rollback, set `BUTTERBOX_DEPENDENCY_MODE` to `legacy` (also the unset
+default) during an idle transition. Legacy mode requires the owner's
+`dependencies-cleared` label and checks the completion state of linked
+blockers as before. Keep the native links in GitHub for rollback and future
+re-enablement. For the historical two-task procedure below use legacy mode
+because those proof stories predate explicit dependency declarations.
 
 Before launching, the dispatcher fetches paginated GitHub Issues and open Development PRs plus Copilot task list. It refuses to start if any Development PR or active Copilot task exists. It rechecks live state, atomically acquires the same proven Git ref lease, checks again, then uses GitHub's documented `POST /agents/repos/{owner}/{repo}/tasks` endpoint with `base_ref=copilot/Development` and confirms the returned ID using `GET`. If the final preflight detects a state change before POST, the run releases its unused lease. If POST or GET is ambiguous, the lease is **retained** and no automatic retry is attempted.
 

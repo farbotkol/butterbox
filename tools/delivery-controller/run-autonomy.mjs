@@ -1,3 +1,4 @@
+import { readQueueApproval, resolveDependencyMode } from './queue-dependencies.mjs';
 import { withFactoryHealth } from './factory-health.mjs';
 import { apiResponse, responseFailure } from './api-response.mjs';
 import { recordRecoverySource, recoveryInstructions } from './parked-product.mjs';
@@ -12,7 +13,7 @@ import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { githubLeaseApi } from './github-lease-api.mjs';
 import { readLease, acquireLease, releaseLease, isParked, unparkIssue } from './lease.mjs';
-import { ownerApprovedQueueLabels, queuePriority, selectReadyIssue } from './queue.mjs';
+import { queuePriority, selectReadyIssue } from './queue.mjs';
 import { agentTasksApi, verifyCreatedTask } from './agent-tasks-api.mjs';
 import { taskMarker, development, competingWriters, isSha } from './handoff.mjs';
 import { ownerId, acceptanceIssues, proofFor, issueDigest, developmentSha, firstAcceptanceCompleted,
@@ -222,21 +223,8 @@ async function main() {
       throw new Error('Product PR closes a conflicting issue');
     return count;
   }
-  async function approval(number) {
-    const [issue, events, dependencies] = await Promise.all([
-      gh('/issues/' + number), paged('/issues/' + number + '/events'),
-      paged('/issues/' + number + '/dependencies/blocked_by'),
-    ]);
-    if (issue.number !== number || issue.pull_request || !Array.isArray(issue.labels) ||
-        !Array.isArray(issue.assignees) || !Number.isFinite(Date.parse(issue.updated_at)) ||
-        dependencies.some(row => !Number.isSafeInteger(row.number) || !['open', 'closed'].includes(row.state)))
-      throw new Error('Incomplete canonical issue or dependency evidence for #' + number);
-    const approved = ownerApprovedQueueLabels(events, ownerId, issue) &&
-      ['autonomy-ready', 'dependencies-cleared'].every(label =>
-        issue.labels.some(row => row.name.toLowerCase() === label)) &&
-      dependencies.every(row => row.state === 'closed' && row.state_reason === 'completed');
-    return { issue, approved };
-  }
+  const dependencyMode = resolveDependencyMode(process.env.BUTTERBOX_DEPENDENCY_MODE);
+  const approval = number => readQueueApproval({ number, gh, paged, repository: repo, dependencyMode });
 
   const leaseApi = githubLeaseApi({ token: ghToken, repository: repo, request });
   if (recovery === 'unpark') {
@@ -244,7 +232,7 @@ async function main() {
     if (!/^[1-9][0-9]*$/.test(input) || !Number.isSafeInteger(Number(input)))
       throw new Error('Unpark requires a canonical issue number');
     const { issue, approved } = await approval(Number(input));
-    if (!approved || !selectReadyIssue({ issues: [issue], prs: [], activeTasks: [], p0Only: true, lease: { state: 'free' } }).issue ||
+    if (!approved || !selectReadyIssue({ issues: [issue], prs: [], activeTasks: [], p0Only: true, dependencyMode, lease: { state: 'free' } }).issue ||
         (!acceptanceIssues.includes(issue.number) && !productScope(issue) && !await planScope(issue, developmentSha(await gh('/git/ref/heads/' + development)))))
       throw new Error('Issue has not been reauthorised with viable scope and dependencies');
     if (!acceptanceIssues.includes(issue.number)) {
@@ -323,13 +311,13 @@ async function main() {
     },
     advance: () => runAcceptanceCycle({ repository: repo, gh, paged, tasksApi, leaseApi, runId, report,
       approval, repairBusy, readyPull, closingIssues, infer, assessor: 'copilot-cli-independent-v1', planScope,
-      repair, nativeRepairControl: mode === 'native' ? agentMerge : undefined, recoverySource: issue => recoveryInstructions(paged, issue), p0Only: true }),
+      repair, nativeRepairControl: mode === 'native' ? agentMerge : undefined, recoverySource: issue => recoveryInstructions(paged, issue), p0Only: true, dependencyMode }),
   });
   if (!healthy) process.exitCode = 1;
 }
 
 export async function runAcceptanceCycle({ repository, gh, paged, tasksApi, leaseApi, runId, report, approval,
-  repairBusy, readyPull, closingIssues, infer, assessor, planScope, repair, nativeRepairControl, recoverySource, p0Only = false }) {
+  repairBusy, readyPull, closingIssues, infer, assessor, planScope, repair, nativeRepairControl, recoverySource, p0Only = false, dependencyMode = 'legacy' }) {
   const current = await readLease(leaseApi);
   if (current) {
     if (p0Only && !/^p0(?:\.\d{2})?$/.test(current.priority ?? '')) {
@@ -355,7 +343,7 @@ export async function runAcceptanceCycle({ repository, gh, paged, tasksApi, leas
     for (const writer of writers) report('COPILOT_WRITER_BLOCK: ' + JSON.stringify(writer));
     if (repair) report('CI_REPAIR_BLOCK: A CI repair run may still be writing.');
     const activeTasks = repair ? [...writers, { source: 'CI repair' }] : writers;
-    const queue = { prs: [], activeTasks, p0Only, lease: { state: 'free' } };
+    const queue = { prs: [], activeTasks, p0Only, dependencyMode, lease: { state: 'free' } };
     const eligible = [];
     const scopes = new Map();
     const baseSha = developmentSha(ref);

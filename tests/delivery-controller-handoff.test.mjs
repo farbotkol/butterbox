@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { assessHandoff, competingWriters, taskMarker, development } from '../tools/delivery-controller/handoff.mjs';
 import { advanceAcceptance, firstAcceptanceCompleted, issueDigest, proofFor, readTaskDetails, planAcceptancePrMetadata } from '../tools/delivery-controller/acceptance.mjs';
 import { developmentDeployment } from '../tools/delivery-controller/product-acceptance.mjs';
+import { readQueueApproval } from '../tools/delivery-controller/queue-dependencies.mjs';
 import { runAcceptanceCycle } from '../tools/delivery-controller/run-autonomy.mjs';
 import { autonomousDevelopmentMarker } from '../tools/agent-evidence/evidence.mjs';
 import { LEASE_REF } from '../tools/delivery-controller/lease.mjs';
@@ -986,6 +987,37 @@ test('product promotes, merges on independent criterion evidence without approva
   assert.deepEqual(effects, ['ready', 'merge', 'close', 'release']);
   assert.match(state.issue.body, /independent AI acceptance comment 123/);
   assert.match(state.issue.body, /Development deployment dpl_fake184/);
+});
+
+test('native queue accepts completion evidence produced by the real handoff', async () => {
+  const { run, state, events, results } = productFixture();
+  const repository_url = 'https://api.github.com/repos/' + repository;
+  const follower = {
+    number: 403, assignees: [], updated_at: at, body: 'Dependencies: #401',
+    labels: ['autonomy-ready', 'P0.02'].map(name => ({ name })),
+  };
+  const approval = () => readQueueApproval({
+    number: follower.number, repository, dependencyMode: 'native',
+    gh: async route => route === '/issues/403' ? follower : { ...state.issue, id: 9001, repository_url },
+    paged: async route => {
+      if (route === '/issues/403/events') return follower.labels.map(label => ({
+        label, event: 'labeled', actor: { id: 11307166 },
+      }));
+      if (route === '/issues/403/dependencies/blocked_by') return [{ ...state.issue, id: 9001, repository_url }];
+      assert.equal(route, '/issues/401/events');
+      return events;
+    },
+  });
+  assert.equal((await approval()).approved, false);
+  state.aiResults = results;
+  await run();
+  await run();
+  assert.equal((await approval()).approved, false);
+  state.openPRs = [state.humanPR];
+  assert.equal(await run(), 'released');
+  assert.equal((await approval()).approved, true);
+  events.push({ event: 'reopened', actor: { id: 11307166 }, commit_id: null });
+  assert.equal((await approval()).approved, false);
 });
 
 test('product blocks linked closure, overlapping changes, failed CI and wrong squash files', async () => {
