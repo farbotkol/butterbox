@@ -472,7 +472,7 @@ test('native retry requests a single scoped Copilot comment and reserves before 
     lease:{issue:348,tagSha:'b'.repeat(40),startedAt:new Date(clock-7200000).toISOString()},
     scope:{paths:['src/app/roster']}, limits:nativeLimits(), now:()=>clock,
     checks:{check_runs:[{id:1,name:'verify',head_sha:sha,app:{id:15368},status:'completed',conclusion:'failure'}]},
-    paged:async()=>history, confirm:async()=>{}, report:()=>{},
+    paged:async path=>path.includes('/375/') ? comments.map(body=>({user:{id:11307166},body,created_at:new Date(clock).toISOString()})) : history, confirm:async()=>{}, report:()=>{},
     gh:async(path,method,payload)=>{
       if(method==='POST'){const row={user:{id:41898282},body:payload.body};history.push(row);return row;}
       return {total_count:1,workflow_runs:[{name:'Agent Merge on PR #375',head_branch:branch,head_repository:{full_name:repo},actor:{login:'Copilot'},status:'completed',updated_at:new Date(clock-7200000).toISOString()}]};
@@ -483,4 +483,7 @@ test('native retry requests a single scoped Copilot comment and reserves before 
   assert(comments[0].startsWith('@copilot'));
   assert.equal(await nativeRetry(input),'waiting');
   assert.equal(comments.length,1);
+  comments.length=0;
+  await assert.rejects(nativeRetry(input), /no confirmed outcome/);
+  assert.equal(comments.length,0);
 });
