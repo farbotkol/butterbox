@@ -2,7 +2,7 @@
 
 ## Scope and safety
 
-The existing hourly controller observes open PRs and an exclusive Git annotated-tag lease. The opt-in autonomous dispatcher runs only when `BUTTERBOX_AUTONOMY_ENABLED=true` (repository Actions variable) and the `COPILOT_AGENT_USER_TOKEN` Actions secret is present. It only runs against `copilot/Development`; it never runs for PRs.
+The scheduled controller observes open PRs and an exclusive Git annotated-tag lease. The opt-in autonomous dispatcher runs only when `BUTTERBOX_AUTONOMY_ENABLED=true` (repository Actions variable) and the `COPILOT_AGENT_USER_TOKEN` Actions secret is present. It only runs against `copilot/Development`; it never runs for PRs.
 
 Queue eligibility requires an open story, `## Acceptance criteria`,
 owner-applied `autonomy-ready` and exactly one owner-applied priority from
@@ -42,12 +42,12 @@ Before launching, the dispatcher fetches paginated GitHub Issues and open Develo
 
 Keep the repository variable off while verifying access. Use the approved user credential for a read-only `GET /agents/repos/farbotkol/butterbox/tasks` and confirm the account's Copilot seat and repository policy separately. A successful GET establishes read access only. Keep expiring app credentials and any refresh material in the approved secret store. The current workflow reads `COPILOT_AGENT_USER_TOKEN` and has no token refresh mechanism.
 
-**Controlled unattended scope.** The dispatcher ranks the open, approved queue
-by major priority, minor priority and issue number and repeats that evaluation
-after reserving a lease. Task creation remains limited to historical proofs
-#305 and #306. If a product issue ranks first, the evaluation reports that
-product acceptance and owner review are pending before taking a lease.
-Each issue permits one fixed Markdown file with exact bytes. The controller
+The dispatcher ranks the approved queue by major priority, minor priority and
+issue number. Product stories need a verified work area and must pass independent
+acceptance, required CI, protected merge and Development deployment verification.
+
+**Historical acceptance proofs.** For #305 and #306, each issue permits one
+fixed Markdown file with exact bytes. The controller
 checks the exact lease marker against independently fetched task and session
 records, finds the sole GitHub PR artifact, and verifies the session head,
 canonical issue and proof markers, and PR diff. It requires the latest
@@ -108,10 +108,9 @@ existing requirements for other PRs.
    [repository settings](https://github.com/farbotkol/butterbox/settings/variables/actions).
    Add or edit the repository variable `BUTTERBOX_AUTONOMY_ENABLED` with
    value `true`. Leave secrets as configured. Select the **Butterbox
-   action-based delivery controller (phase 1)** workflow. Wait for the hourly
-   schedule, or tap **Run workflow**, choose `copilot/Development` and tap
+   action-based delivery controller (phase 1)** workflow. Wait for the next scheduled run, or tap **Run workflow**, choose `copilot/Development` and tap
    **Run workflow** to start the first controller evaluation. Leave subsequent
-   transitions and selection to the hourly schedule.
+   transitions and selection to the scheduler.
 4. In each run's **Summary**, track #305's `LEASE_ACQUIRED`, `COPILOT_LAUNCHED`,
    `PR_READY`, `MERGE_CONFIRMED`, `ISSUE_RECONCILED` and `LEASE_RELEASED`.
    Match the task ID, completed session IDs, PR, exact head SHA, check links,

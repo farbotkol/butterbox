@@ -544,7 +544,12 @@ test('native approval and queue selection advance three dependent stories withou
  foundation.state_reason = 'completed';
  assert.equal(await cycle(), undefined);
  finish(foundation);
+ const thirdBody = third.body;
+ third.body = third.body.replace('Dependencies: #348', 'Dependencies: None');
+ links.set(third.number, []);
  assert.equal(await cycle(), first.number);
+ third.body = thirdBody;
+ links.set(third.number, [second]);
  links.set(first.number, []);
  assert.equal(await cycle(), undefined);
  links.set(first.number, [foundation, foundation]);
