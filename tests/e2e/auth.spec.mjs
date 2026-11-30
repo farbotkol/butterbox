@@ -2163,6 +2163,8 @@ test("roster timetable supports slot creation, time correction, publication and 
     await expect(page.getByRole("dialog", { name: "Add draft shift" })).toBeVisible();
     await expect(page.getByLabel("Team member", { exact: true })).toHaveValue("");
     await page.getByRole("link", { name: "Close", exact: true }).click();
+    expect(new URL(page.url()).searchParams.get("day")).toBe("2032-03-29");
+    expect(new URL(page.url()).searchParams.get("q")).toBe("Jamie Timetable");
     await expect(openSlot).toBeFocused();
 
     const employeeRow = page.locator(`#roster-row-${departmentId}-${employeeId}`);
@@ -2213,6 +2215,8 @@ test("roster timetable supports slot creation, time correction, publication and 
     await page.locator(`#roster-shift-${createdShift.id}`)
       .getByRole("link", { name: "Edit Jamie Timetable shift", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "Edit draft shift" })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get("day")).toBe("2032-03-29");
+    expect(new URL(page.url()).searchParams.get("q")).toBe("Jamie Timetable");
     await expect(page.getByLabel("Ends", { exact: true })).toHaveValue("2032-03-29T11:00");
     await page.getByLabel("Ends", { exact: true }).fill("2032-03-29T12:00");
     const staleRevision = new Date(Date.parse(createdShift.updated_at) + 60_000).toISOString();

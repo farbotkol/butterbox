@@ -799,8 +799,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
     shiftId: editingShift?.id,
     expectedUpdatedAt: editingShift?.updated_at,
     cancelHref: rosterViewHref(
-      week, returnDepartment ?? selectedDepartment, collapsed, workspace.venue.id,
-      search ?? undefined, workspace.business.id, selectedDay,
+      week, returnDepartment ?? selectedDepartment, collapsed, workspace.venue.id, selectedDay,
     ),
     initialValues: {
       role: editingShift?.role_title ?? createEmployee?.role_title ?? "",
@@ -1447,7 +1446,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                                   <Link
                                     href={withRosterReturnContext(
                                       `${rosterViewHref(week, shift.department_id, collapsed, workspace.venue.id,
-                                        search ?? undefined, workspace.business.id, selectedDay)}&edit=${shift.id}`,
+                                        selectedDay)}&edit=${shift.id}`,
                                       returnDepartment ?? filterDepartment ?? shift.department_id, selectedDay, search,
                                     )}
                                     scroll={false}
@@ -1594,7 +1593,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                       <Link
                         href={withRosterReturnContext(
                           `${rosterViewHref(week, shift.department_id, collapsed, workspace.venue.id,
-                            search ?? undefined, workspace.business.id, selectedDay)}&edit=${shift.id}`,
+                            selectedDay)}&edit=${shift.id}`,
                           returnDepartment ?? filterDepartment ?? shift.department_id, selectedDay, search,
                         )}
                         scroll={false}
