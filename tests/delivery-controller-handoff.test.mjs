@@ -78,7 +78,7 @@ function fixture(overrides = {}) {
       return structuredClone(state.pr);
     }
     if (method === 'PUT' && route === '/pulls/401/merge') {
-      assert.equal(data.sha, head);
+      assert.equal(data.sha, state.pr.head.sha);
       assert.equal(data.merge_method, 'squash');
       effects.push('merge');
       Object.assign(state.pr, { state: 'closed', merged: true, merged_at: mergedAt, merge_commit_sha: merge,
@@ -102,7 +102,7 @@ function fixture(overrides = {}) {
     }
     assert.equal(method, 'GET');
     if (route === '/actions/runs/123') return {
-      id: 123, head_sha: head, path: '.github/workflows/product-criteria.yml',
+      id: 123, head_sha: state.pr.head.sha, path: '.github/workflows/product-criteria.yml',
       event: 'pull_request', head_repository: { full_name: repository },
     };
     if (route === issueRoute) return structuredClone(state.issue);
@@ -111,14 +111,14 @@ function fixture(overrides = {}) {
     if (route === '/pulls/402') return structuredClone(state.humanPR);
     if (route === '/pulls/401/files?per_page=2') return state.files;
     if (route.startsWith('/contents/' + path)) return state.proof;
-    if (route.startsWith('/commits/' + head + '/check-runs')) return {
+    if (route.startsWith('/commits/' + state.pr.head.sha + '/check-runs')) return {
       total_count: state.checkCount ?? state.checks.length, check_runs: state.checks,
     };
     if (route.startsWith('/commits/' + merge)) return { sha: merge, parents: [{ sha: state.parent }], files: state.mergedFiles ?? state.files };
     if (route.startsWith('/git/ref/heads/')) return { object: { sha: state.tip, type: 'commit' } };
     if (route.startsWith('/compare/')) {
       const target = route.split('/').at(-1).split('?')[0].split('...')[1];
-      if (target === head) return { status: 'ahead', merge_base_commit: { sha: base } };
+      if (target === state.pr.head.sha) return { status: 'ahead', merge_base_commit: { sha: base } };
       return state.comparison ?? { status: 'ahead', base_commit: { sha: base },
         merge_base_commit: { sha: base }, ahead_by: 1, total_commits: 1,
         commits: [{ sha: moved }], files: [{ filename: 'tools/delivery-controller/acceptance.mjs', status: 'modified' }] };
@@ -979,13 +979,22 @@ test('product promotes, merges on independent criterion evidence without approva
   await assert.rejects(run(), /Independent acceptance rejected/);
   assert.deepEqual(effects, ['ready']);
   state.aiResults = results;
+  // A different model verdict cannot override a persisted exact-head rejection.
+  await assert.rejects(run(), /Independent acceptance rejected/);
+  assert.deepEqual(effects, ['ready']);
+  // Simulate a real repair and fresh exact-head validation.
+  const correctedHead = '9'.repeat(40);
+  state.pr.head.sha = correctedHead;
+  state.files[0] = { ...state.files[0], sha: '8'.repeat(40),
+    patch: '@@ -1 +1 @@\n-hideRoster();\n+showRosterWithEmptyState();' };
+  state.checks = state.checks.map(row => ({ ...row, head_sha: correctedHead }));
   await run();
   assert.deepEqual(effects, ['ready', 'merge']);
   assert.equal(state.issue.state, 'open');
   state.openPRs = [state.humanPR];
   await run();
   assert.deepEqual(effects, ['ready', 'merge', 'close', 'release']);
-  assert.match(state.issue.body, /independent AI acceptance comment 123/);
+  assert.match(state.issue.body, /independent AI acceptance comment 124/);
   assert.match(state.issue.body, /Development deployment dpl_fake184/);
 });
 
