@@ -350,9 +350,9 @@ export async function advanceAcceptance({ repository, gh, paged, tasksApi, lease
         return;
       }
     }
-    const recover = async failure => {
+    const recover = async (failure, acceptanceRejection) => {
       if (!product || pr.state !== 'open' || !repair) return false;
-      const outcome = await repair({ gh, paged, lease, pr, checks, files, scope, failure, confirm: () => confirm(true) });
+      const outcome = await repair({ gh, paged, lease, pr, checks, files, scope, failure, acceptanceRejection, confirm: () => confirm(true) });
       if (!nativeRepairControl && outcome === 'waiting' && now() - time(lease.startedAt) > 3 * 60 * 60 * 1000)
         throw new Error('Product validation wait exhausted');
       if (['started', 'waiting', 'no-change', 'rerun-pending', 'validation-active'].includes(outcome)) {
@@ -429,7 +429,7 @@ export async function advanceAcceptance({ repository, gh, paged, tasksApi, lease
             throw error;
           }
         } catch (error) {
-          if (error.message.startsWith('Independent acceptance rejected:') && await recover(error.message)) return;
+          if (error.message.startsWith('Independent acceptance rejected:') && await recover(error.message, error.acceptanceRejection)) return;
           throw error;
         }
         await confirm(true);

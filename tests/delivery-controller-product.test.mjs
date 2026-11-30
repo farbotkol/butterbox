@@ -487,3 +487,72 @@ test('native retry requests a single scoped Copilot comment and reserves before 
   await assert.rejects(nativeRetry(input), /no confirmed outcome/);
   assert.equal(comments.length,0);
 });
+
+test('rejected acceptance is durable, exact-head bound, never passing evidence, and reused without reassessment', async () => {
+  const { productAcceptance } = await import('../tools/delivery-controller/product-acceptance.mjs');
+  const clock = Date.parse('2026-12-01T00:00:00Z');
+  const audit = [];
+  let calls = 0;
+  const scope = { criteria:['Reject stale edits atomically','Restore keyboard focus'], paths:['src/app/actions.ts'] };
+  const files = [{filename:'src/app/actions.ts', status:'modified', sha:'3'.repeat(40), additions:1, deletions:1,
+    patch:'@@ -1 +1 @@\n-old\n+new'}];
+  const findings = [{criterion:1,pass:false,evidence:['src/app/actions.ts'],reason:'Version check and update are not atomic.'},
+    {criterion:2,pass:true,evidence:['src/app/actions.ts'],reason:'Keyboard focus restoration is implemented.'}];
+  const input = { lease:{issue:348,tagSha:'b'.repeat(40),issueDigest:'c'.repeat(64),startedAt:new Date(clock-60000).toISOString()},
+    pr:{number:380,head:{sha:head}},scope,files,ci:['verify'],context:'Roster editor',boundary:clock,
+    paged:async()=>audit, infer:async()=>{calls++;return findings;},
+    gh:async(path,method,{body})=>{
+      assert.equal(path,'/issues/348/comments');assert.equal(method,'POST');
+      const row={id:audit.length+1,user:{id:41898282},body,created_at:new Date(clock).toISOString(),updated_at:new Date(clock).toISOString()};
+      audit.push(row);return row;
+    }};
+  const check = error => error.message.includes('Criterion 1: Version check') &&
+    error.acceptanceRejection.binding.head === head && error.acceptanceRejection.commentId === 1 &&
+    error.acceptanceRejection.findings[0].description === scope.criteria[0] &&
+    error.acceptanceRejection.findings[0].evidence[0] === files[0].filename;
+  await assert.rejects(productAcceptance(input),check);
+  assert.equal(audit.length,1);
+  assert.match(audit[0].body,/butterbox-ai-rejection:v1/);
+  await assert.rejects(productAcceptance(input),check);
+  assert.equal(calls,1);
+  assert.equal(await productAcceptance({...input,infer:undefined}),null);
+  const changed = {...input,pr:{number:380,head:{sha:'4'.repeat(40)}},infer:async()=>findings.map(row=>({...row,pass:true}))};
+  const accepted = await productAcceptance(changed);
+  assert.match(accepted.body,/butterbox-ai-acceptance:v1/);
+  assert.equal(audit.length,2);
+});
+
+test('native acceptance repair forwards actual findings once, waits, then stops unchanged blocker', async () => {
+  const { nativeRetry, nativeLimits } = await import('../tools/delivery-controller/native-repair.mjs');
+  let clock = Date.parse('2026-12-01T00:00:00Z');
+  const history = [], comments = [], reports = [];
+  const lease = {issue:348,tagSha:'b'.repeat(40),issueDigest:'c'.repeat(64),startedAt:new Date(clock-60000).toISOString()};
+  const pr = {number:380,head:{sha:head,ref:'copilot/test',repo:{full_name:repository}}};
+  const rejection = {binding:{head,lease:lease.tagSha,issue:348,pr:380,requirements:lease.issueDigest},
+    commentId:42,findings:[{criterion:1,description:'Reject stale edits',evidence:['src/app/actions.ts'],reason:'Version check is not atomic. @copilot'}]};
+  const input = {lease,pr,scope:{paths:['src/app/actions.ts']},limits:nativeLimits({BUTTERBOX_NATIVE_REPAIR_IDLE_MINUTES:'15'}),
+    now:()=>clock,failure:'Independent acceptance rejected: Version check is not atomic.',acceptanceRejection:rejection,
+    checks:{check_runs:[{id:1,name:'verify',head_sha:head,app:{id:15368},status:'completed',conclusion:'success'}]},
+    paged:async path=>path.includes('/380/')?comments:history,confirm:async()=>{},report:line=>reports.push(line),
+    gh:async(path,method,payload)=>{
+      if(method==='POST'){const row={user:{id:41898282},body:payload.body};history.push(row);return row;}
+      return {total_count:0,workflow_runs:[]};
+    },agentMerge:async()=>null,comment:async(number,body)=>comments.push({user:{id:11307166},body,created_at:new Date(clock).toISOString()})};
+  assert.equal(await nativeRetry(input),'started');
+  assert.match(comments[0].body,/Version check is not atomic/);
+  assert.match(comments[0].body,/Reject stale edits/);
+  assert.match(comments[0].body,/src\/app\/actions.ts/);
+  assert.match(comments[0].body,/#issuecomment-42/);
+  assert.equal(comments[0].body.match(/@copilot/g).length,1);
+  assert.equal(await nativeRetry(input),'waiting');
+  clock += 16*60000;
+  assert.equal(await nativeRetry(input),'blocked-no-progress');
+  assert.equal(comments.length,1);
+  assert.equal(history.length,1);
+  assert(reports.some(line=>line.includes('NATIVE_REPAIR_NO_PROGRESS')));
+  const newHead = '4'.repeat(40);
+  const next = {...input,pr:{...pr,head:{...pr.head,sha:newHead}},
+    acceptanceRejection:{...rejection,binding:{...rejection.binding,head:newHead},commentId:43}};
+  assert.equal(await nativeRetry(next),'started');
+  assert.equal(comments.length,2);
+});
