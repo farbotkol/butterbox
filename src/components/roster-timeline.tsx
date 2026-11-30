@@ -60,7 +60,7 @@ export function RosterTimelineCell({
         const tick = ticks[tickIndex];
         if (!tick || !nextTick) return null;
         return (
-          <Link key={slot.start} href={slot.href} prefetch={false}
+          <Link key={slot.start} href={slot.href} prefetch={false} scroll={false}
             aria-label={`Add at ${slot.start}, add a shift on ${date}`}
             style={{
               top: `${tick.position}%`,

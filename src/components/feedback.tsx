@@ -53,23 +53,25 @@ export function Skeleton({ className = "" }: { className?: string }) {
   return <div aria-hidden="true" className={`animate-pulse rounded-md bg-cloud motion-reduce:animate-none ${className}`} />;
 }
 
-export function FocusManagedDrawer({ labelledBy, closeDisabled = false, onClose, children }: {
+export function FocusManagedDrawer({ labelledBy, closeDisabled = false, onClose, restoreFocus, children }: {
   labelledBy: string;
   closeDisabled?: boolean;
   onClose: () => void;
+  restoreFocus?: (opener: Element | null) => void;
   children: ReactNode;
 }) {
   const drawer = useRef<HTMLDivElement>(null);
+  const restoreFocusOnClose = useRef(restoreFocus);
 
   useEffect(() => {
     const returnFocus = document.activeElement;
+    const restore = restoreFocusOnClose.current;
     drawer.current?.querySelector<HTMLElement>("[data-drawer-initial-focus]")?.focus();
     return () => {
-      if (returnFocus instanceof HTMLElement) {
-        requestAnimationFrame(() => {
-          if (returnFocus.isConnected) returnFocus.focus();
-        });
-      }
+      requestAnimationFrame(() => {
+        if (restore) restore(returnFocus);
+        else if (returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus();
+      });
     };
   }, []);
 

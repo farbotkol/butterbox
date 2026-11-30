@@ -2093,7 +2093,7 @@ test("roster timetable supports slot creation, time correction, publication and 
   const password = `${randomBytes(18).toString("base64url")}aA1!`;
   const users = [];
   const [businessId, venueId, departmentId, employeeId] = Array.from({ length: 4 }, () => randomUUID());
-  const roster = `/roster?business=${businessId}&venue=${venueId}&department=${departmentId}&week=2032-03-29`;
+  const roster = `/roster?business=${businessId}&venue=${venueId}&department=${departmentId}&week=2032-03-29&q=Jamie%20Timetable`;
 
   try {
     for (const role of ["manager", "worker"]) {
@@ -2141,45 +2141,111 @@ test("roster timetable supports slot creation, time correction, publication and 
       url.searchParams.get("create_date") === "2032-03-29" &&
       url.searchParams.get("create_start") === "2032-03-29T06:00" &&
       url.hash === "#shift-editor");
+    await expect(page.getByRole("dialog", { name: "Add draft shift" })).toBeVisible();
+    await expect(page.locator("#shift-editor-drawer-heading")).toBeFocused();
     await expect(page.getByLabel("Starts", { exact: true })).toHaveValue("2032-03-29T06:00");
     await page.goto(roster);
     await page.setViewportSize({ width: 1024, height: 768 });
+    await page.locator("#roster-tools > summary").click();
     await expect(page.getByRole("columnheader", { name: "Team member", exact: true })).toBeInViewport();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByLabel("Schedule view", { exact: true }).selectOption("2032-03-29");
     await page.getByRole("button", { name: "Show schedule", exact: true }).click();
     await expect(page.locator("thead tr th")).toHaveCount(2);
-    const employeeRow = page.locator(`#roster-row-${departmentId}-${employeeId}`);
-    const addSlot = employeeRow.getByRole("link", { name: "Add at 06:00, add a shift on 2032-03-29", exact: true });
-    await expect(addSlot).toBeVisible();
-    await addSlot.focus();
+    const openSlot = page.getByRole("row", { name: /Open shifts/ })
+      .getByRole("link", { name: "Add at 06:00, add a shift on 2032-03-29", exact: true });
+    await openSlot.focus();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL((url) =>
       url.searchParams.get("create_date") === "2032-03-29" &&
       url.searchParams.get("create_start") === "2032-03-29T06:00" &&
-      url.searchParams.get("create_employee") === employeeId && url.hash === "#shift-editor");
+      !url.searchParams.has("create_employee") && url.hash === "#shift-editor");
+    await expect(page.getByRole("dialog", { name: "Add draft shift" })).toBeVisible();
+    await expect(page.getByLabel("Team member", { exact: true })).toHaveValue("");
+    await page.getByRole("link", { name: "Close", exact: true }).click();
+    expect(new URL(page.url()).searchParams.get("day")).toBe("2032-03-29");
+    expect(new URL(page.url()).searchParams.get("q")).toBe("Jamie Timetable");
+    await expect(openSlot).toBeFocused();
+
+    const employeeRow = page.locator(`#roster-row-${departmentId}-${employeeId}`);
+    const addSlot = employeeRow.getByRole("link", { name: "Add at 06:00, add a shift on 2032-03-29", exact: true });
+    await expect(addSlot).toBeVisible();
+    await addSlot.focus();
+    const rosterScrollPosition = await page.evaluate(() => window.scrollY);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL((url) =>
+      url.searchParams.get("create_date") === "2032-03-29" &&
+      url.searchParams.get("create_start") === "2032-03-29T06:00" &&
+      url.searchParams.get("create_employee") === employeeId &&
+      url.searchParams.get("return_department") === departmentId &&
+      url.searchParams.get("q") === "Jamie Timetable" && url.hash === "#shift-editor");
+    await expect(page.getByRole("dialog", { name: "Add draft shift" })).toBeVisible();
+    expect(await page.evaluate(() => window.scrollY)).toBe(rosterScrollPosition);
     await expect(page.getByLabel("Team member", { exact: true })).toHaveValue(employeeId);
     await expect(page.getByLabel("Role", { exact: true })).toHaveValue("Server");
     await expect(page.getByLabel("Starts", { exact: true })).toHaveValue("2032-03-29T06:00");
+    const role = page.getByLabel("Role", { exact: true });
+    await role.fill("");
+    await page.getByRole("button", { name: "Save draft shift", exact: true }).click();
+    await expect(page.getByText("Enter a role of up to 80 characters.")).toBeVisible();
+    await expect(role).toBeFocused();
+    await expect(role).toHaveValue("");
+    await role.fill("Server");
     const ends = page.getByLabel("Ends", { exact: true });
     await expect(ends).toHaveValue("2032-03-29T10:00");
     await ends.fill("2032-03-29T11:00");
     await page.getByRole("button", { name: "Save draft shift", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Shift saved to the draft roster.");
-    const createdResult = await admin.from("shifts").select("id, employee_id, starts_at, ends_at, is_published")
+    const createdResult = await admin.from("shifts").select("id, employee_id, starts_at, ends_at, is_published, updated_at")
       .eq("venue_id", venueId).eq("starts_at", "2032-03-29T06:00:00+00:00").single();
     expect(createdResult.error).toBeNull();
     const createdShift = createdResult.data;
     expect(createdShift).toMatchObject({
       employee_id: employeeId, ends_at: "2032-03-29T11:00:00+00:00", is_published: false,
     });
+    expect(new URL(page.url()).searchParams.get("q")).toBe("Jamie Timetable");
+    expect(new URL(page.url()).searchParams.get("day")).toBe("2032-03-29");
+    expect(new URL(page.url()).hash).toBe(`#roster-shift-${createdShift.id}`);
+    await expect(page.locator(`#roster-shift-${createdShift.id}`)).toBeFocused();
+    const { count: draftWriteCount, error: draftWriteError } = await admin.from("shifts")
+      .select("id", { count: "exact", head: true }).eq("business_id", businessId);
+    expect(draftWriteError).toBeNull();
+    expect(draftWriteCount).toBe(1);
 
     await page.locator(`#roster-shift-${createdShift.id}`)
       .getByRole("link", { name: "Edit Jamie Timetable shift", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Edit draft shift" })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get("day")).toBe("2032-03-29");
+    expect(new URL(page.url()).searchParams.get("q")).toBe("Jamie Timetable");
+    await expect(page.getByLabel("Ends", { exact: true })).toHaveValue("2032-03-29T11:00");
+    await page.getByLabel("Ends", { exact: true }).fill("2032-03-29T12:00");
+    const staleRevision = new Date(Date.parse(createdShift.updated_at) + 60_000).toISOString();
+    expect((await admin.from("shifts").update({
+      role_title: "Concurrent update", updated_at: staleRevision,
+    }).eq("id", createdShift.id)).error).toBeNull();
+    await page.getByRole("button", { name: "Update draft shift", exact: true }).click();
+    const staleError = page.getByRole("dialog", { name: "Edit draft shift" }).getByRole("alert");
+    await expect(staleError).toContainText("This draft changed since you opened it.");
+    await expect(staleError).toBeFocused();
+    const staleUrl = new URL(page.url());
+    expect(staleUrl.searchParams.get("week")).toBe("2032-03-29");
+    expect(staleUrl.searchParams.get("day")).toBe("2032-03-29");
+    expect(staleUrl.searchParams.get("q")).toBe("Jamie Timetable");
+    const unchanged = await admin.from("shifts").select("role_title, ends_at").eq("id", createdShift.id).single();
+    expect(unchanged.error).toBeNull();
+    expect(unchanged.data).toMatchObject({
+      role_title: "Concurrent update", ends_at: "2032-03-29T11:00:00+00:00",
+    });
+
+    await page.reload();
+    await expect(page.getByLabel("Role", { exact: true })).toHaveValue("Concurrent update");
     await expect(page.getByLabel("Ends", { exact: true })).toHaveValue("2032-03-29T11:00");
     await page.getByLabel("Ends", { exact: true }).fill("2032-03-29T12:00");
     await page.getByRole("button", { name: "Update draft shift", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Draft shift updated.");
+    await expect(page.locator(`#roster-shift-${createdShift.id}`)).toBeFocused();
+    expect(new URL(page.url()).searchParams.get("q")).toBe("Jamie Timetable");
+    expect(new URL(page.url()).searchParams.get("day")).toBe("2032-03-29");
     await page.getByRole("button", { name: "Publish this department", exact: true }).click();
     await expect(page.locator(`#roster-shift-${createdShift.id}`).getByText("Published", { exact: true })).toBeVisible();
     expect((await admin.from("shifts").select("employee_id, ends_at, is_published")
@@ -7539,7 +7605,7 @@ test("weekly roster groups staff by department and preserves local dates on mobi
 });
 
 
-test("draft shifts can be created and edited with inline errors in permitted venues", async ({ page, browser }) => {
+test("draft shifts can be created and edited with drawer errors in permitted venues", async ({ page, browser }) => {
   const suffix = randomUUID();
   const password = `${randomBytes(18).toString("base64url")}aA1!`;
   const businessId = randomUUID();
@@ -7598,6 +7664,10 @@ test("draft shifts can be created and edited with inline errors in permitted ven
     await page.goto(`/roster?week=2032-03-15&venue=${sydneyId}&department=all&collapsed=${bohId}`);
     await expect(page.locator("#venue-filter option")).toHaveCount(2);
     await page.locator("article", { hasText: "Original draft" }).getByRole("link", { name: "Edit Edit worker shift" }).click();
+    await expect(page.getByRole("dialog", { name: "Edit draft shift" })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get("department")).toBe("all");
+    expect(new URL(page.url()).searchParams.get("return_department")).toBe("all");
+    expect(new URL(page.url()).searchParams.get("edit_department")).toBe(fohId);
     const form = page.getByRole("form", { name: "Edit draft shift" });
     await expect(form.getByLabel("Role")).toHaveValue("Original draft");
     await expect(form.getByLabel("Team member")).toHaveValue(workerId);
@@ -7661,11 +7731,15 @@ test("draft shifts can be created and edited with inline errors in permitted ven
     expect(changed.data.break_minutes).toBe(20);
     expect(new URL(page.url()).searchParams.getAll("collapsed")).toEqual([bohId]);
 
-    await page.getByRole("link", { name: "Edit open shift" }).click();
+    await page.getByRole("button", { name: "Collapse Front of House" }).click();
+    await expect(page.getByRole("button", { name: "Expand Front of House" })).toBeVisible();
+    await page.locator(`#roster-shift-${openId}`).getByRole("link", { name: "Edit open shift" }).click();
     await expect(form.getByLabel("Team member")).toHaveValue("");
     await form.getByLabel("Team member").selectOption(workerId);
     await form.getByLabel("Role").fill("Filled open shift");
     await form.getByRole("button", { name: "Update draft shift" }).click();
+    await expect(page.getByRole("button", { name: "Expand Front of House" })).toBeFocused();
+    await page.getByRole("button", { name: "Expand Front of House" }).click();
     await expect(page.locator("article", { hasText: "Filled open shift" })).toBeVisible();
     const filled = await admin.from("shifts").select("employee_id").eq("id", openId).single();
     expect(filled.error).toBeNull();
