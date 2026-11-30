@@ -40,6 +40,8 @@ export async function nativeRepair({ pr, lease, checks: evidence, failure, confi
 
 const marker = '<!-- butterbox-native-retry:v1 -->\n';
 const bot = 41898282;
+const outcomeMarker = '<!-- butterbox-native-retry-outcome:v1 -->\n';
+const owner = 11307166;
 export function nativeLimits(env = {}) {
   const read = (name, fallback, max) => {
     const raw = env[name] || String(fallback);
@@ -59,11 +61,31 @@ export async function nativeRetry(input) {
     comment, limits, now = Date.now } = input;
   const head = pr.head.sha;
   const route = '/issues/' + lease.issue + '/comments';
-  const history = (await paged(route)).filter(row => row.user?.id === bot && row.body?.startsWith(marker))
+  const audit = await paged(route);
+  const history = audit.filter(row => row.user?.id === bot && row.body?.startsWith(marker))
     .map(row => JSON.parse(row.body.slice(marker.length))).filter(row => row.lease === lease.tagSha).sort((a,b)=>a.attempt-b.attempt);
   if (history.some((row,i) => row.pr !== pr.number || !/^[a-f0-9]{40}$/.test(row.head) ||
     !Number.isSafeInteger(row.at) || row.at > now() || row.attempt !== i+1))
     throw new Error('Invalid native repair history');
+  // A reservation is not proof that Copilot received a request. Reconcile
+  // against immutable owner-authored PR comments, including old reservations.
+  const prComments = history.length ? await paged('/issues/' + pr.number + '/comments') : [];
+  const outcomes = audit.filter(row => row.user?.id === bot && row.body?.startsWith(outcomeMarker))
+    .map(row => JSON.parse(row.body.slice(outcomeMarker.length))).filter(row => row.lease === lease.tagSha);
+  const acknowledged = history.filter(row => prComments.some(entry => entry.user?.id === owner &&
+    entry.body?.startsWith('@copilot Please repair the outstanding validation failures for issue #' + lease.issue + ' on this existing PR only. Expected starting head: ' + row.head + '. Retry ' + row.attempt + ' of ') &&
+    Date.parse(entry.created_at) >= row.at - 1000));
+  const uncertain = history.filter(row => !acknowledged.includes(row) &&
+    !outcomes.some(entry => entry.attempt === row.attempt && entry.result === 'rejected'));
+  if (uncertain.length) {
+    report('NATIVE_RETRY_UNCONFIRMED #' + lease.issue + ' · reservation without confirmed comment; retain lease');
+    throw Object.assign(new Error('Native retry reservation has no confirmed outcome; inspect PR comments before retry'), {code:'CONTROLLER_API'});
+  }
+  const rejected = outcomes.find(row => row.attempt === history.at(-1)?.attempt && row.result === 'rejected');
+  if (rejected) {
+    report('NATIVE_RETRY_PERMISSION_BLOCKED #' + lease.issue + ' · verify owner comment credential before retry');
+    throw Object.assign(new Error('Native comment permission denied; verify BUTTERBOX_NATIVE_COMMENT_TOKEN and reconcile rejection'), {code:'CONTROLLER_API',category:'permission'});
+  }
   const rows = evidence.check_runs.filter(row => row.head_sha === head && row.app?.id === 15368 && checks.has(row.name));
   const latest = [...new Map(rows.sort((a,b)=>a.id-b.id).map(row=>[row.name,row])).values()];
   if (latest.some(row => row.status !== 'completed')) return 'validation-active';
@@ -77,7 +99,7 @@ export async function nativeRetry(input) {
   const config = await agentMerge(pr.number,'GET');
   if (config !== null && JSON.stringify(config.allowed_actions) !== '["fix_ci"]')
     throw new Error('Unexpected native Agent Merge configuration');
-  const last = history.at(-1);
+  const last = acknowledged.at(-1);
   const start = history[0]?.at ?? Date.parse(lease.startedAt);
   const progress = Math.max(start, ...native.map(row=>Date.parse(row.updated_at)).filter(Number.isFinite),
     ...latest.map(row=>Date.parse(row.completed_at)).filter(Number.isFinite), last?.at ?? 0);
@@ -90,7 +112,7 @@ export async function nativeRetry(input) {
     report('NATIVE_REPAIR_DISARMED_FOR_RETRY #' + lease.issue);
     return 'waiting';
   }
-  if (history.length >= limits.attempts || now()-start >= limits.window) return 'exhausted';
+  if (acknowledged.length >= limits.attempts || now()-start >= limits.window) return 'exhausted';
   if (!failed.length && !failure) return 'waiting';
   if (!last && !native.length && !failure) return nativeRepair(input);
   await confirm();
@@ -106,7 +128,17 @@ export async function nativeRetry(input) {
     ' of ' + limits.attempts + '. Inspect failed logs and reproduce failures. Preserve all existing acceptance criteria, security controls, and business rules. Only modify approved paths: ' +
     input.scope.paths.join(', ') + '. Do not merge, change workflows or weaken tests.\n' + diagnostic +
     (failure ? '\nIndependent acceptance rejected; inspect the issue criteria and existing acceptance evidence.' : '');
-  await comment(pr.number,message);
+  try {
+    await comment(pr.number,message);
+  } catch (error) {
+    if ([401,403].includes(error.status) && error.category !== 'integration') {
+      const outcome = outcomeMarker + JSON.stringify({lease:lease.tagSha,pr:pr.number,attempt:record.attempt,result:'rejected',status:error.status});
+      const saved = await gh(route,'POST',{body:outcome});
+      if (saved.user?.id !== bot || saved.body !== outcome) throw new Error('Native retry rejection receipt unconfirmed');
+      report('NATIVE_RETRY_PERMISSION_BLOCKED #' + lease.issue + ' · HTTP ' + error.status);
+    }
+    throw error;
+  }
   report('NATIVE_RETRY_REQUESTED #' + lease.issue + ' attempt ' + record.attempt);
   return 'started';
 }
