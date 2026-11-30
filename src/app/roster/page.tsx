@@ -29,7 +29,7 @@ import {
 import { RosterTimelineCell } from "@/components/roster-timeline";
 import { RosterReviewPanel } from "@/components/roster-review-panel";
 import { ConfirmedRosterDelete, RosterKeyboardControls } from "@/components/roster-productivity";
-import { ShiftEditor } from "@/components/shift-editor";
+import { ShiftEditor, ShiftEditorDrawer } from "@/components/shift-editor";
 import {
   availabilityForDate,
   formatWallTime,
@@ -90,6 +90,8 @@ type RosterPageProps = {
     copied?: string;
     ack_requirement?: string;
     edit?: string;
+    edit_department?: string;
+    return_department?: string;
     created?: string;
     offer?: string;
     review?: string;
@@ -97,6 +99,7 @@ type RosterPageProps = {
     day?: string;
     create_date?: string;
     create_start?: string;
+    create_department?: string;
     create_employee?: string;
   }>;
 };
@@ -146,6 +149,27 @@ const errorMessages: Record<string, string> = {
   "offer-retry": "The roster changed while confirming. Reload and try again.",
   "offer-unknown": "The server could not confirm the result. Reload the roster before trying again.",
 };
+
+function withRosterReturnContext(
+  href: string, department: string | undefined, day: string | undefined, search: string | null,
+) {
+  const url = new URL(href, "http://localhost");
+  if (department) {
+    if (department === "all" && url.searchParams.has("edit")) {
+      const targetDepartment = url.searchParams.get("department");
+      if (targetDepartment) url.searchParams.set("edit_department", targetDepartment);
+      url.searchParams.set("department", "all");
+    } else if (department === "all" && url.searchParams.has("create_start")) {
+      const targetDepartment = url.searchParams.get("department");
+      if (targetDepartment) url.searchParams.set("create_department", targetDepartment);
+      url.searchParams.set("department", "all");
+    }
+    url.searchParams.set("return_department", department);
+  }
+  if (day) url.searchParams.set("day", day);
+  if (search) url.searchParams.set("q", search);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
 
 const offerMessages: Record<string, string> = {
   sent: "Shift offer sent. The shift stays open until you confirm a claim.",
@@ -498,6 +522,11 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       ? undefined
       : departments.find((department) => department.id === params.department)?.id ??
         defaultDepartment;
+  const filterDepartment = selectedDepartment ?? (params.department === "all" ? "all" : undefined);
+  const returnDepartment = params.department === "all" || params.return_department === "all"
+    ? "all"
+    : departments.some((department) => department.id === params.return_department)
+      ? params.return_department : selectedDepartment;
 
   const loadError = venueResult.error || departmentResult.error || employeeResult.error || jobRoleResult.error ||
     linkResult.error || ownDepartmentsResult.error || patternResult.error || intervalResult.error ||
@@ -694,12 +723,32 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
     suggestionsByShift.set(shift.id, suggestions);
   }
   const employeeNames = new Map((employeeRows ?? []).map((employee) => [employee.id, employee.name]));
-  const editingShift = params.edit && selectedDepartment && canManageSelectedDepartment && selectedDepartmentActive
+  const requestedEditDepartment = selectedDepartment ?? departments.find(
+    (department) => department.id === params.edit_department,
+  )?.id;
+  const editingShift = params.edit && requestedEditDepartment &&
+    canManageDepartment(requestedEditDepartment) &&
+    departments.find((department) => department.id === requestedEditDepartment)?.active
     ? visibleShifts.find((shift) =>
-        shift.id === params.edit && shift.department_id === selectedDepartment && !shift.is_published)
+        shift.id === params.edit && shift.department_id === requestedEditDepartment && !shift.is_published)
     : undefined;
+  const requestedCreateDate = typeof params.create_date === "string" && days.includes(params.create_date)
+    ? params.create_date : undefined;
+  const requestedCreateStart = requestedCreateDate && typeof params.create_start === "string" &&
+    new RegExp(`^${requestedCreateDate}T(?:00|06|12|18):00$`).test(params.create_start)
+    ? params.create_start : undefined;
+  const requestedCreateDepartment = selectedDepartment ?? departments.find(
+    (department) => department.id === params.create_department,
+  )?.id;
+  const createDepartmentActive = departments.find((department) => department.id === requestedCreateDepartment)?.active;
+  const createStart = requestedCreateDepartment && createDepartmentActive &&
+    canManageDepartment(requestedCreateDepartment) ? requestedCreateStart : undefined;
+  const editorDepartmentId = editingShift?.department_id ??
+    (createStart ? requestedCreateDepartment : selectedDepartment);
+  const editorEmployees = employees.filter((employee) => !editorDepartmentId ||
+    linkRows.some((link) => link.employee_id === employee.id && link.department_id === editorDepartmentId));
   const unavailableEmployee = editingShift?.employee_id &&
-    !employees.some((employee) => employee.id === editingShift.employee_id)
+    !editorEmployees.some((employee) => employee.id === editingShift.employee_id)
     ? employeeRows?.find((employee) => employee.id === editingShift.employee_id) ?? {
         id: editingShift.employee_id,
         name: "Former team member",
@@ -707,28 +756,21 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       }
     : undefined;
   const roleSuggestions = (jobRoleRows ?? []).filter(
-    (role) => role.department_id === selectedDepartment,
+    (role) => role.department_id === editorDepartmentId,
   );
-  const requestedCreateDate = typeof params.create_date === "string" && days.includes(params.create_date)
-    ? params.create_date : undefined;
-  const requestedCreateStart = requestedCreateDate && typeof params.create_start === "string" &&
-    new RegExp(`^${requestedCreateDate}T(?:00|06|12|18):00$`).test(params.create_start)
-    ? params.create_start : undefined;
-  const createStart = canManageSelectedDepartment && selectedDepartmentActive ? requestedCreateStart : undefined;
   const createEmployee = createStart && typeof params.create_employee === "string"
-    ? employees.find((employee) => employee.id === params.create_employee)
+    ? editorEmployees.find((employee) => employee.id === params.create_employee)
     : undefined;
   const errorMessage = params.error ? errorMessages[params.error] : undefined;
   const previousWeek = addDays(week, -7);
   const nextWeek = addDays(week, 7);
-  const filterDepartment = selectedDepartment ?? (params.department === "all" ? "all" : undefined);
   const collapsed = collapsedRosterDepartments(params.collapsed, departments.map((department) => department.id));
   const createSlotsFor = (date: string, departmentId: string, employeeId?: string) =>
     rosterSlotStarts.map((start) => ({
       start,
-      href: rosterCreateShiftHref(
+      href: withRosterReturnContext(rosterCreateShiftHref(
         week, departmentId, collapsed, workspace.venue.id, workspace.business.id, date, start, employeeId,
-      ),
+      ), returnDepartment ?? departmentId, selectedDay, search),
     }));
   const weekLabel = `${formatDay(week)} – ${formatDay(addDays(week, 6))}`;
   const addDepartmentId = selectedDepartment
@@ -736,12 +778,40 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
     : [departments.find((department) => department.id === defaultDepartment), ...departments]
         .find((department) => department?.active && canManageDepartment(department.id))?.id;
   const primaryAddHref = addDepartmentId
-    ? rosterCreateShiftHref(
+    ? withRosterReturnContext(rosterCreateShiftHref(
         week, addDepartmentId, collapsed, workspace.venue.id, workspace.business.id, selectedDay ?? week, "06:00",
-      )
+      ), returnDepartment ?? addDepartmentId, selectedDay, search)
     : undefined;
   const copiedCount = params.copied && /^\d+$/.test(params.copied) &&
     Number.isSafeInteger(Number(params.copied)) ? Number(params.copied) : undefined;
+  const shiftEditorProps = {
+    businessId: workspace.business.id,
+    week,
+    venueId: workspace.venue.id,
+    departmentId: editorDepartmentId!,
+    returnDepartment: returnDepartment ?? editorDepartmentId!,
+    day: selectedDay,
+    search: search ?? undefined,
+    collapsed,
+    employees: editorEmployees,
+    unavailableEmployee,
+    roleSuggestions: roleSuggestions.map((role) => role.name),
+    shiftId: editingShift?.id,
+    expectedUpdatedAt: editingShift?.updated_at,
+    cancelHref: rosterViewHref(
+      week, returnDepartment ?? selectedDepartment, collapsed, workspace.venue.id,
+      search ?? undefined, workspace.business.id, selectedDay,
+    ),
+    initialValues: {
+      role: editingShift?.role_title ?? createEmployee?.role_title ?? "",
+      employee: editingShift?.employee_id ?? createEmployee?.id ?? "",
+      start: editingShift ? formatLocalDateTime(editingShift.starts_at, workspace.venue.timezone)
+        : createStart ?? weekInput(week, 8),
+      end: editingShift ? formatLocalDateTime(editingShift.ends_at, workspace.venue.timezone)
+        : createStart ? addWallHours(createStart, 4) : weekInput(week, 16),
+      break: String(editingShift?.break_minutes ?? 30),
+    },
+  };
 
   return (
     <AppShell
@@ -783,7 +853,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
             </Link>
           </div>
           {primaryAddHref && (
-            <Link href={primaryAddHref}
+            <Link href={primaryAddHref} scroll={false}
               className="inline-flex min-h-11 items-center gap-2 whitespace-nowrap rounded-lg bg-ocean px-4 py-2 text-sm font-semibold text-white">
               <Plus size={16} aria-hidden="true" />
               Add a shift
@@ -865,7 +935,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       </form>
 
       <details id="roster-tools" open={Boolean(params.q !== undefined || search || params.error || params.saved || params.deleted ||
-        params.published || params.copied || params.ack_requirement || params.edit || params.create_start ||
+        params.published || params.copied || params.ack_requirement ||
         params.offer || params.review)}
         className="mt-2 rounded-lg border border-line bg-white">
         <summary className="min-h-11 cursor-pointer px-3 py-2 text-sm font-semibold text-ocean focus-visible:outline-2 focus-visible:outline-ocean">
@@ -1008,24 +1078,16 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
               </button>
             </form>
           </div>
-          <details open={Boolean(editingShift || createStart)} className="mt-4 rounded-xl border border-line bg-cloud p-4">
+          <details className="mt-4 rounded-xl border border-line bg-cloud p-4">
             <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold text-ocean focus-visible:outline-2 focus-visible:outline-ocean">
               {editingShift ? "Edit draft shift" : createStart ? "Shift details" : "Add shift manually"}
             </summary>
-            <ShiftEditor key={`${workspace.venue.id}:${selectedDepartment}:${week}:${editingShift ? `edit:${editingShift.id}` : `new:${createStart ?? params.created ?? ""}:${createEmployee?.id ?? ""}`}`}
-              week={week} venueId={workspace.venue.id} departmentId={selectedDepartment}
-              collapsed={collapsed} employees={employees} unavailableEmployee={unavailableEmployee}
-              roleSuggestions={roleSuggestions.map((role) => role.name)} shiftId={editingShift?.id}
-              cancelHref={rosterViewHref(week, selectedDepartment, collapsed, workspace.venue.id, selectedDay)}
-              initialValues={{
-                role: editingShift?.role_title ?? createEmployee?.role_title ?? "",
-                employee: editingShift?.employee_id ?? createEmployee?.id ?? "",
-                start: editingShift ? formatLocalDateTime(editingShift.starts_at, workspace.venue.timezone)
-                  : createStart ?? weekInput(week, 8),
-                end: editingShift ? formatLocalDateTime(editingShift.ends_at, workspace.venue.timezone)
-                  : createStart ? addWallHours(createStart, 4) : weekInput(week, 16),
-                break: String(editingShift?.break_minutes ?? 30),
-              }} />
+            {!createStart && !editingShift && (
+              <ShiftEditor
+                key={`${workspace.venue.id}:${selectedDepartment}:${week}:new:${params.created ?? ""}`}
+                {...shiftEditorProps}
+              />
+            )}
           </details>
         </section>
       )}
@@ -1325,6 +1387,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                             <article
                               key={shift.id}
                               id={`roster-shift-${shift.id}`}
+                              tabIndex={-1}
                               className={`rounded-md border px-2 py-2 ${shift.is_published ? "border-teal-200 bg-[#eaf7f4]" : "border-sky-200 bg-[#eef6fb]"}`}
                             >
                               <p className="text-[11px] font-semibold leading-4 text-ink">
@@ -1381,7 +1444,13 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                                 </span>
                                 {canManageDepartment(shift.department_id) && !shift.is_published &&
                                   departments.find((item) => item.id === shift.department_id)?.active && (
-                                  <Link href={`${rosterViewHref(week, shift.department_id, collapsed, workspace.venue.id, selectedDay)}&edit=${shift.id}`}
+                                  <Link
+                                    href={withRosterReturnContext(
+                                      `${rosterViewHref(week, shift.department_id, collapsed, workspace.venue.id,
+                                        search ?? undefined, workspace.business.id, selectedDay)}&edit=${shift.id}`,
+                                      returnDepartment ?? filterDepartment ?? shift.department_id, selectedDay, search,
+                                    )}
+                                    scroll={false}
                                     aria-label={`Edit ${employee.name} shift`} title="Edit draft shift"
                                     className="rounded p-1 text-muted/70 hover:bg-white hover:text-ocean">
                                     <Pencil size={12} aria-hidden="true" />
@@ -1472,7 +1541,8 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
             {visibleShifts
               .filter((shift) => !shift.employee_id)
               .map((shift) => (
-                <div key={shift.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                <div key={shift.id} id={`roster-shift-${shift.id}`} tabIndex={-1}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
                   <div>
                     <p className="text-sm font-semibold">{shift.role_title}</p>
                     <p className="mt-1 text-xs text-muted">
@@ -1521,7 +1591,13 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                     )}
                     {canManageDepartment(shift.department_id) && !shift.is_published &&
                       departments.find((item) => item.id === shift.department_id)?.active && (
-                      <Link href={`${rosterViewHref(week, shift.department_id, collapsed, workspace.venue.id)}&edit=${shift.id}`}
+                      <Link
+                        href={withRosterReturnContext(
+                          `${rosterViewHref(week, shift.department_id, collapsed, workspace.venue.id,
+                            search ?? undefined, workspace.business.id, selectedDay)}&edit=${shift.id}`,
+                          returnDepartment ?? filterDepartment ?? shift.department_id, selectedDay, search,
+                        )}
+                        scroll={false}
                         className="rounded-lg border border-amber-200 px-3 py-2 text-xs font-semibold text-amber-900">
                         Edit open shift
                       </Link>
@@ -1551,6 +1627,15 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
             week={week} previousWeek={previousWeek} venueId={workspace.venue.id}
             departmentId={selectedDepartment} collapsed={collapsed} requestId={randomUUID()} />
         </section>
+      )}
+      {editorDepartmentId && canManageDepartment(editorDepartmentId) &&
+        departments.find((department) => department.id === editorDepartmentId)?.active &&
+        (editingShift || createStart) && (
+        <ShiftEditorDrawer
+          key={`${workspace.venue.id}:${selectedDepartment}:${week}:${editingShift ? `edit:${editingShift.id}:${editingShift.updated_at}` : `new:${createStart}:${createEmployee?.id ?? ""}`}`}
+          {...shiftEditorProps}
+          title={editingShift ? "Edit draft shift" : "Add draft shift"}
+        />
       )}
     </AppShell>
   );
