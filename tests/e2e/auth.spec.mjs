@@ -7733,7 +7733,7 @@ test("draft shifts can be created and edited with drawer errors in permitted ven
 
     await page.getByRole("button", { name: "Collapse Front of House" }).click();
     await expect(page.getByRole("button", { name: "Expand Front of House" })).toBeVisible();
-    await page.getByRole("link", { name: "Edit open shift" }).click();
+    await page.locator(`#roster-shift-${openId}`).getByRole("link", { name: "Edit open shift" }).click();
     await expect(form.getByLabel("Team member")).toHaveValue("");
     await form.getByLabel("Team member").selectOption(workerId);
     await form.getByLabel("Role").fill("Filled open shift");
