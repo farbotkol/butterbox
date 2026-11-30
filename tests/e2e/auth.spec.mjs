@@ -2092,11 +2092,12 @@ test("roster timetable supports slot creation, time correction, publication and 
   const suffix = randomUUID();
   const password = `${randomBytes(18).toString("base64url")}aA1!`;
   const users = [];
-  const [businessId, venueId, departmentId, employeeId] = Array.from({ length: 4 }, () => randomUUID());
+  const [businessId, venueId, departmentId, employeeId, otherDepartmentId] =
+    Array.from({ length: 5 }, () => randomUUID());
   const roster = `/roster?business=${businessId}&venue=${venueId}&department=${departmentId}&week=2032-03-29&q=Jamie%20Timetable`;
 
   try {
-    for (const role of ["manager", "worker"]) {
+    for (const role of ["manager", "worker", "other-department-manager"]) {
       const created = await admin.auth.admin.createUser({
         email: `roster-timetable-${role}-${suffix}@example.test`, password, email_confirm: true,
       });
@@ -2109,17 +2110,46 @@ test("roster timetable supports slot creation, time correction, publication and 
     expect((await admin.from("venues").insert({
       id: venueId, business_id: businessId, name: "Timetable venue", timezone: "UTC",
     })).error).toBeNull();
-    expect((await admin.from("departments").insert({
-      id: departmentId, business_id: businessId, venue_id: venueId, name: "Front of House",
-    })).error).toBeNull();
+    expect((await admin.from("departments").insert([
+      { id: departmentId, business_id: businessId, venue_id: venueId, name: "Front of House" },
+      { id: otherDepartmentId, business_id: businessId, venue_id: venueId, name: "Second service team" },
+    ])).error).toBeNull();
     expect((await admin.from("business_memberships").insert([
       { business_id: businessId, user_id: users[0], role: "foh_manager", venue_id: venueId, department_id: departmentId },
       { business_id: businessId, user_id: users[1], role: "employee", venue_id: venueId, department_id: departmentId },
+      { business_id: businessId, user_id: users[2], role: "foh_manager", venue_id: venueId, department_id: otherDepartmentId },
     ])).error).toBeNull();
     expect((await admin.from("employees").insert({
       id: employeeId, business_id: businessId, venue_id: venueId, department_id: departmentId,
       auth_user_id: users[1], name: "Jamie Timetable", role_title: "Server",
     })).error).toBeNull();
+
+    const workerApi = createClient(apiUrl, anonKey, options);
+    const otherDepartmentApi = createClient(apiUrl, anonKey, options);
+    expect((await workerApi.auth.signInWithPassword({
+      email: `roster-timetable-worker-${suffix}@example.test`, password,
+    })).error).toBeNull();
+    expect((await otherDepartmentApi.auth.signInWithPassword({
+      email: `roster-timetable-other-department-manager-${suffix}@example.test`, password,
+    })).error).toBeNull();
+    const unauthorizedShift = {
+      p_business_id: businessId,
+      p_venue_id: venueId,
+      p_department_id: departmentId,
+      p_employee_id: null,
+      p_role_title: "Server",
+      p_start_local: "2032-03-29 06:00:00",
+      p_end_local: "2032-03-29 10:00:00",
+      p_break_minutes: 0,
+    };
+    const employeeWrite = await workerApi.rpc("save_shift", unauthorizedShift);
+    expect(employeeWrite.error?.message).toContain("Permission denied");
+    const outOfScopeWrite = await otherDepartmentApi.rpc("save_shift", unauthorizedShift);
+    expect(outOfScopeWrite.error?.message).toContain("Permission denied");
+    const { count: initialShiftCount, error: initialShiftCountError } = await admin.from("shifts")
+      .select("id", { count: "exact", head: true }).eq("business_id", businessId);
+    expect(initialShiftCountError).toBeNull();
+    expect(initialShiftCount).toBe(0);
 
     await page.setViewportSize({ width: 320, height: 800 });
     await signIn(page, `roster-timetable-manager-${suffix}@example.test`, password);
@@ -2170,9 +2200,15 @@ test("roster timetable supports slot creation, time correction, publication and 
     const employeeRow = page.locator(`#roster-row-${departmentId}-${employeeId}`);
     const addSlot = employeeRow.getByRole("link", { name: "Add at 06:00, add a shift on 2032-03-29", exact: true });
     await expect(addSlot).toBeVisible();
-    await addSlot.focus();
+    await addSlot.scrollIntoViewIfNeeded();
     const rosterScrollPosition = await page.evaluate(() => window.scrollY);
-    await page.keyboard.press("Enter");
+    await page.evaluate(() => {
+      window.__rosterPhysicalClickCount = 0;
+      document.addEventListener("click", (event) => {
+        if (event.isTrusted && event.detail > 0) window.__rosterPhysicalClickCount += 1;
+      }, true);
+    });
+    await addSlot.click();
     await expect(page).toHaveURL((url) =>
       url.searchParams.get("create_date") === "2032-03-29" &&
       url.searchParams.get("create_start") === "2032-03-29T06:00" &&
@@ -2184,9 +2220,10 @@ test("roster timetable supports slot creation, time correction, publication and 
     await expect(page.getByLabel("Team member", { exact: true })).toHaveValue(employeeId);
     await expect(page.getByLabel("Role", { exact: true })).toHaveValue("Server");
     await expect(page.getByLabel("Starts", { exact: true })).toHaveValue("2032-03-29T06:00");
+    expect(await page.evaluate(() => window.scrollY)).toBe(rosterScrollPosition);
     const role = page.getByLabel("Role", { exact: true });
     await role.fill("");
-    await page.getByRole("button", { name: "Save draft shift", exact: true }).click();
+    await role.press("Enter");
     await expect(page.getByText("Enter a role of up to 80 characters.")).toBeVisible();
     await expect(role).toBeFocused();
     await expect(role).toHaveValue("");
@@ -2195,6 +2232,7 @@ test("roster timetable supports slot creation, time correction, publication and 
     await expect(ends).toHaveValue("2032-03-29T10:00");
     await ends.fill("2032-03-29T11:00");
     await page.getByRole("button", { name: "Save draft shift", exact: true }).click();
+    expect(await page.evaluate(() => window.__rosterPhysicalClickCount)).toBe(2);
     await expect(page.getByRole("status")).toContainText("Shift saved to the draft roster.");
     const createdResult = await admin.from("shifts").select("id, employee_id, starts_at, ends_at, is_published, updated_at")
       .eq("venue_id", venueId).eq("starts_at", "2032-03-29T06:00:00+00:00").single();
@@ -2210,7 +2248,7 @@ test("roster timetable supports slot creation, time correction, publication and 
     const { count: draftWriteCount, error: draftWriteError } = await admin.from("shifts")
       .select("id", { count: "exact", head: true }).eq("business_id", businessId);
     expect(draftWriteError).toBeNull();
-    expect(draftWriteCount).toBe(1);
+    expect(draftWriteCount - initialShiftCount).toBe(1);
 
     await page.locator(`#roster-shift-${createdShift.id}`)
       .getByRole("link", { name: "Edit Jamie Timetable shift", exact: true }).click();
@@ -2223,10 +2261,12 @@ test("roster timetable supports slot creation, time correction, publication and 
     expect((await admin.from("shifts").update({
       role_title: "Concurrent update", updated_at: staleRevision,
     }).eq("id", createdShift.id)).error).toBeNull();
+    const staleScrollPosition = await page.evaluate(() => window.scrollY);
     await page.getByRole("button", { name: "Update draft shift", exact: true }).click();
     const staleError = page.getByRole("dialog", { name: "Edit draft shift" }).getByRole("alert");
     await expect(staleError).toContainText("This draft changed since you opened it.");
     await expect(staleError).toBeFocused();
+    expect(await page.evaluate(() => window.scrollY)).toBe(staleScrollPosition);
     const staleUrl = new URL(page.url());
     expect(staleUrl.searchParams.get("week")).toBe("2032-03-29");
     expect(staleUrl.searchParams.get("day")).toBe("2032-03-29");
@@ -2237,12 +2277,23 @@ test("roster timetable supports slot creation, time correction, publication and 
       role_title: "Concurrent update", ends_at: "2032-03-29T11:00:00+00:00",
     });
 
-    await page.reload();
+    await page.getByRole("link", { name: "Close", exact: true }).click();
+    await expect(page.locator(`#roster-shift-${createdShift.id}`)).toBeFocused();
+    const editLink = page.locator(`#roster-shift-${createdShift.id}`)
+      .getByRole("link", { name: "Edit Jamie Timetable shift", exact: true });
+    await editLink.scrollIntoViewIfNeeded();
+    const editScrollPosition = await page.evaluate(() => window.scrollY);
+    await page.evaluate(() => { window.__rosterPhysicalClickCount = 0; });
+    await editLink.click();
+    expect(await page.evaluate(() => window.__rosterPhysicalClickCount)).toBe(1);
+    expect(await page.evaluate(() => window.scrollY)).toBe(editScrollPosition);
     await expect(page.getByLabel("Role", { exact: true })).toHaveValue("Concurrent update");
     await expect(page.getByLabel("Ends", { exact: true })).toHaveValue("2032-03-29T11:00");
     await page.getByLabel("Ends", { exact: true }).fill("2032-03-29T12:00");
     await page.getByRole("button", { name: "Update draft shift", exact: true }).click();
+    expect(await page.evaluate(() => window.__rosterPhysicalClickCount)).toBe(2);
     await expect(page.getByRole("status")).toContainText("Draft shift updated.");
+    expect(await page.evaluate(() => window.scrollY)).toBe(editScrollPosition);
     await expect(page.locator(`#roster-shift-${createdShift.id}`)).toBeFocused();
     expect(new URL(page.url()).searchParams.get("q")).toBe("Jamie Timetable");
     expect(new URL(page.url()).searchParams.get("day")).toBe("2032-03-29");
