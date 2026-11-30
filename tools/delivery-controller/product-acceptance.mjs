@@ -5,6 +5,7 @@ import { development } from './handoff.mjs';
 const defaultModel = 'openai/gpt-4.1';
 const bot = 41898282;
 const prefix = '<!-- butterbox-ai-acceptance:v1 -->\n';
+const rejectionPrefix = '<!-- butterbox-ai-rejection:v1 -->\n';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 function patchLines(patch, prefix) {
@@ -107,15 +108,16 @@ export async function productAcceptance({ gh, paged, infer, lease, pr, scope, fi
   const binding = { model: assessor, lease: lease.tagSha, issue: lease.issue, requirements: lease.issueDigest,
     pr: pr.number, head: pr.head.sha, diff: digest(files.map(file =>
       [file.filename, file.previous_filename, file.status, file.sha, file.patch]).sort()), ci };
-  const read = async () => {
-    const rows = (await paged(route)).filter(row => row.user?.id === bot && row.body?.startsWith(prefix));
+  const read = async (rejection = false) => {
+    const marker = rejection ? rejectionPrefix : prefix;
+    const rows = (await paged(route)).filter(row => row.user?.id === bot && row.body?.startsWith(marker));
     const matches = rows.flatMap(row => {
       if (!Number.isSafeInteger(row.id) || row.created_at !== row.updated_at ||
           !(Date.parse(row.created_at) <= boundary) || !(Date.parse(row.created_at) >= Date.parse(lease.startedAt))) return [];
       try {
-        const record = JSON.parse(row.body.slice(prefix.length));
+        const record = JSON.parse(row.body.slice(marker.length));
         return JSON.stringify(record.binding) === JSON.stringify(binding) &&
-          validFindings(record.results, scope, files, ci) && record.results.every(row => row.pass) ? [row] : [];
+          validFindings(record.results, scope, files, ci) && (rejection ? record.results.some(row => !row.pass) : record.results.every(row => row.pass)) ? [row] : [];
       } catch {
         return [];
       }
@@ -125,6 +127,19 @@ export async function productAcceptance({ gh, paged, infer, lease, pr, scope, fi
   };
   const existing = await read();
   if (existing || pr.merged || !infer) return existing;
+  const reject = row => {
+    const record = JSON.parse(row.body.slice(rejectionPrefix.length));
+    const findings = record.results.filter(result => !result.pass).map(result => ({
+      criterion: result.criterion, description: scope.criteria[result.criterion - 1],
+      evidence: result.evidence, reason: result.reason,
+    }));
+    const error = new Error('Independent acceptance rejected: ' +
+      findings.map(result => 'Criterion ' + result.criterion + ': ' + result.reason.replace(/\s+/g, ' ')).join(' | '));
+    error.acceptanceRejection = { binding, commentId: row.id, findings };
+    throw error;
+  };
+  const previousRejection = await read(true);
+  if (previousRejection) reject(previousRejection);
   const material = await Promise.all(files.map(async file => {
     if (fullTextDiff([file])) return file;
     const read = async (path, sha, expected) => {
@@ -143,15 +158,14 @@ export async function productAcceptance({ gh, paged, infer, lease, pr, scope, fi
   const results = await infer({ criteria: scope.criteria, files: material, ci, context, paths: scope.paths,
     head: binding.head, requirements: binding.requirements });
   if (!validFindings(results, scope, files, ci)) return null;
-  const gaps = results.filter(row => !row.pass)
-    .map(row => row.reason.replace(/\s+/g, ' ').slice(0, 350)).slice(0, 8);
-  if (gaps.length) throw new Error('Independent acceptance rejected: ' + gaps.join(' | '));
+  const rejected = results.some(row => !row.pass);
   const verified = results.map(({ criterion, pass, evidence, reason }) => ({ criterion, pass, evidence, reason }));
-  const body = prefix + JSON.stringify({ binding, results: verified });
+  const body = (rejected ? rejectionPrefix : prefix) + JSON.stringify({ binding, results: verified });
   const row = await gh(route, 'POST', { body });
   if (row.user?.id !== bot || row.body !== body || !Number.isSafeInteger(row.id) ||
       !Number.isFinite(Date.parse(row.created_at)) || row.updated_at !== row.created_at)
-    throw new Error('GitHub did not confirm independent acceptance evidence');
+    throw Object.assign(new Error('GitHub did not confirm independent acceptance evidence'), {code:'CONTROLLER_API'});
+  if (rejected) reject(row);
   return row;
 }
 
