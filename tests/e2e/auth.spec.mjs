@@ -2200,8 +2200,10 @@ test("roster timetable supports slot creation, time correction, publication and 
     const employeeRow = page.locator(`#roster-row-${departmentId}-${employeeId}`);
     const addSlot = employeeRow.getByRole("link", { name: "Add at 06:00, add a shift on 2032-03-29", exact: true });
     await expect(addSlot).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, Math.min(160, document.documentElement.scrollHeight - window.innerHeight)));
     await addSlot.scrollIntoViewIfNeeded();
     const rosterScrollPosition = await page.evaluate(() => window.scrollY);
+    expect(rosterScrollPosition).toBeGreaterThan(0);
     await page.evaluate(() => {
       window.__rosterPhysicalClickCount = 0;
       document.addEventListener("click", (event) => {
@@ -2281,8 +2283,10 @@ test("roster timetable supports slot creation, time correction, publication and 
     await expect(page.locator(`#roster-shift-${createdShift.id}`)).toBeFocused();
     const editLink = page.locator(`#roster-shift-${createdShift.id}`)
       .getByRole("link", { name: "Edit Jamie Timetable shift", exact: true });
+    await page.evaluate(() => window.scrollTo(0, Math.min(160, document.documentElement.scrollHeight - window.innerHeight)));
     await editLink.scrollIntoViewIfNeeded();
     const editScrollPosition = await page.evaluate(() => window.scrollY);
+    expect(editScrollPosition).toBeGreaterThan(0);
     await page.evaluate(() => { window.__rosterPhysicalClickCount = 0; });
     await editLink.click();
     expect(await page.evaluate(() => window.__rosterPhysicalClickCount)).toBe(1);
@@ -2297,6 +2301,10 @@ test("roster timetable supports slot creation, time correction, publication and 
     await expect(page.locator(`#roster-shift-${createdShift.id}`)).toBeFocused();
     expect(new URL(page.url()).searchParams.get("q")).toBe("Jamie Timetable");
     expect(new URL(page.url()).searchParams.get("day")).toBe("2032-03-29");
+    const { count: editedShiftCount, error: editedShiftCountError } = await admin.from("shifts")
+      .select("id", { count: "exact", head: true }).eq("business_id", businessId);
+    expect(editedShiftCountError).toBeNull();
+    expect(editedShiftCount).toBe(draftWriteCount);
     await page.getByRole("button", { name: "Publish this department", exact: true }).click();
     await expect(page.locator(`#roster-shift-${createdShift.id}`).getByText("Published", { exact: true })).toBeVisible();
     expect((await admin.from("shifts").select("employee_id, ends_at, is_published")
