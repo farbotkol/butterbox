@@ -822,7 +822,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       <div className="flex flex-col">
       <div className="flex flex-col gap-3 max-sm:-order-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold sm:text-3xl">Weekly roster</h1>
+          <h1 id="roster-heading" tabIndex={-1} className="text-2xl font-semibold sm:text-3xl">Weekly roster</h1>
           <p className="mt-1 break-words text-sm text-muted">
             {workspace.venue.name} · {selectedDepartment
               ? departments.find((department) => department.id === selectedDepartment)?.name

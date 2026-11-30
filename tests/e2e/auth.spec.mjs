@@ -7731,13 +7731,16 @@ test("draft shifts can be created and edited with drawer errors in permitted ven
     expect(changed.data.break_minutes).toBe(20);
     expect(new URL(page.url()).searchParams.getAll("collapsed")).toEqual([bohId]);
 
+    await page.getByRole("button", { name: "Collapse Front of House" }).click();
+    await expect(page.getByRole("button", { name: "Expand Front of House" })).toBeVisible();
     await page.getByRole("link", { name: "Edit open shift" }).click();
     await expect(form.getByLabel("Team member")).toHaveValue("");
     await form.getByLabel("Team member").selectOption(workerId);
     await form.getByLabel("Role").fill("Filled open shift");
     await form.getByRole("button", { name: "Update draft shift" }).click();
+    await expect(page.getByRole("button", { name: "Expand Front of House" })).toBeFocused();
+    await page.getByRole("button", { name: "Expand Front of House" }).click();
     await expect(page.locator("article", { hasText: "Filled open shift" })).toBeVisible();
-    await expect(page.locator(`#roster-shift-${openId}`)).toBeFocused();
     const filled = await admin.from("shifts").select("employee_id").eq("id", openId).single();
     expect(filled.error).toBeNull();
     expect(filled.data.employee_id).toBe(workerId);

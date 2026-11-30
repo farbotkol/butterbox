@@ -171,8 +171,11 @@ export function ShiftEditorDrawer({ title, ...editorProps }: ShiftEditorProps & 
         const hash = /^#(roster-shift-[0-9a-f-]{36})$/i.exec(url.hash);
         const target = (saved === "1" || saved === "edited") && hash
           ? document.getElementById(hash[1]) : null;
-        if (target instanceof HTMLElement) target.focus({ preventScroll: true });
-        else if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+        const collapsedControl = target?.closest("tbody")?.querySelector<HTMLElement>('button[aria-expanded="false"]');
+        const destination = target?.getClientRects().length ? target
+          : collapsedControl ?? (opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length
+            ? opener : document.getElementById("roster-heading"));
+        destination?.focus({ preventScroll: true });
       }}>
       <div className="flex items-start justify-between gap-4">
         <h2 id="shift-editor-drawer-heading" data-drawer-initial-focus tabIndex={-1}
