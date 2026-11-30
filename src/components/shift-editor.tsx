@@ -164,7 +164,16 @@ export function ShiftEditorDrawer({ title, ...editorProps }: ShiftEditorProps & 
 
   return (
     <FocusManagedDrawer labelledBy="shift-editor-drawer-heading"
-      onClose={() => router.replace(editorProps.cancelHref, { scroll: false })}>
+      onClose={() => router.replace(editorProps.cancelHref, { scroll: false })}
+      restoreFocus={(opener) => {
+        const url = new URL(window.location.href);
+        const saved = url.searchParams.get("saved");
+        const hash = /^#(roster-shift-[0-9a-f-]{36})$/i.exec(url.hash);
+        const target = (saved === "1" || saved === "edited") && hash
+          ? document.getElementById(hash[1]) : null;
+        if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+        else if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+      }}>
       <div className="flex items-start justify-between gap-4">
         <h2 id="shift-editor-drawer-heading" data-drawer-initial-focus tabIndex={-1}
           className="text-lg font-semibold focus:outline-2 focus:outline-ocean">

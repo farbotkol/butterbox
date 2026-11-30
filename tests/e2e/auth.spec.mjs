@@ -2243,6 +2243,7 @@ test("roster timetable supports slot creation, time correction, publication and 
     await page.getByLabel("Ends", { exact: true }).fill("2032-03-29T12:00");
     await page.getByRole("button", { name: "Update draft shift", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Draft shift updated.");
+    await expect(page.locator(`#roster-shift-${createdShift.id}`)).toBeFocused();
     expect(new URL(page.url()).searchParams.get("q")).toBe("Jamie Timetable");
     expect(new URL(page.url()).searchParams.get("day")).toBe("2032-03-29");
     await page.getByRole("button", { name: "Publish this department", exact: true }).click();
@@ -7663,10 +7664,10 @@ test("draft shifts can be created and edited with drawer errors in permitted ven
     await page.goto(`/roster?week=2032-03-15&venue=${sydneyId}&department=all&collapsed=${bohId}`);
     await expect(page.locator("#venue-filter option")).toHaveCount(2);
     await page.locator("article", { hasText: "Original draft" }).getByRole("link", { name: "Edit Edit worker shift" }).click();
+    await expect(page.getByRole("dialog", { name: "Edit draft shift" })).toBeVisible();
     expect(new URL(page.url()).searchParams.get("department")).toBe("all");
     expect(new URL(page.url()).searchParams.get("return_department")).toBe("all");
     expect(new URL(page.url()).searchParams.get("edit_department")).toBe(fohId);
-    await expect(page.getByRole("dialog", { name: "Edit draft shift" })).toBeVisible();
     const form = page.getByRole("form", { name: "Edit draft shift" });
     await expect(form.getByLabel("Role")).toHaveValue("Original draft");
     await expect(form.getByLabel("Team member")).toHaveValue(workerId);
@@ -7736,6 +7737,7 @@ test("draft shifts can be created and edited with drawer errors in permitted ven
     await form.getByLabel("Role").fill("Filled open shift");
     await form.getByRole("button", { name: "Update draft shift" }).click();
     await expect(page.locator("article", { hasText: "Filled open shift" })).toBeVisible();
+    await expect(page.locator(`#roster-shift-${openId}`)).toBeFocused();
     const filled = await admin.from("shifts").select("employee_id").eq("id", openId).single();
     expect(filled.error).toBeNull();
     expect(filled.data.employee_id).toBe(workerId);
