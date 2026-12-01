@@ -29,7 +29,7 @@ The DEMO epic is an **internal evaluation milestone only**. Use a separately ver
   explicitly selected by the owner or dispatcher. Before starting, check the
   issue's dependencies, existing assignee and any linked PR. If the session
   has no authorized issue, wait for one.
-- Use the issue for scope and acceptance criteria. When creating an issue
+- Use the issue for fixed business requirements and acceptance criteria. For a controller lease explicitly carrying the standing-policy authorization, `.github/autonomy-policy.json` defines the permitted technical work areas; issue path lists are implementation hints, not additional restrictions. Older leases retain their original approved scope. Never modify the policy, controller, CI, credentials, production settings or access policies as product work. When creating an issue
   from the backlog, put the `BB-` story ID in the title and link its product
   story and CSV row. Before coding, read the linked requirements,
   `IMPLEMENTATION_PROGRESS.md` and any applicable owner decisions. Resolve
