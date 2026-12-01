@@ -20,7 +20,7 @@ if (policy.version !== 1 || !areas.length || new Set(areas).size !== areas.lengt
 export const standingPolicyPrompt = 'The repository standing policy authorizes necessary technical changes within the listed areas, even when the issue names narrower work areas. ' +
   'The original story requirements are fixed. Read .github/autonomy-policy.json. Protected paths and governance are excluded. ' +
   'Database changes must be new backward-compatible migration files, preserve data and existing access controls, and include relevant database, concurrency and denial tests. ' +
-  'No destructive SQL, privilege or access-policy changes, production changes, unrelated work or test weakening.';
+  'Only use supported additive DDL or replacement RPCs with matching restrictive revoke and authenticated-only grant statements where necessary. No destructive SQL, broadened privileges or access-policy changes, production changes, unrelated work or test weakening.';
 
 export const standingMigrationChecks = [...policy.migration.requiredChecks];
 export function standingPath(path) {
@@ -29,8 +29,49 @@ export function standingPath(path) {
     !policy.protectedPrefixes.some(prefix => path.toLowerCase().startsWith(prefix.toLowerCase()));
 }
 
-// Conservative pre-screen, NOT a SQL parser or a substitute for independent
-// review. Unknown/truncated migrations and edits to migration history fail closed.
+// Conservative top-level statement screening, NOT a semantic SQL validator.
+// Fail closed on unsupported syntax; independent acceptance and database CI
+// remain mandatory, including for function bodies.
+function migrationStatements(sql) {
+  const statements = [];
+  let current = '';
+  for (let i = 0; i < sql.length;) {
+    const rest = sql.slice(i);
+    if (rest.startsWith('--')) {
+      const end = rest.indexOf('\n');
+      i += end < 0 ? rest.length : end + 1;
+      current += ' ';
+      continue;
+    }
+    // Nested comments and quoted identifiers are deliberately unsupported.
+    if (rest.startsWith('/*') || rest[0] === '"') return null;
+    const dollar = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(rest)?.[0];
+    if (dollar) {
+      const end = rest.indexOf(dollar, dollar.length);
+      if (end < 0) return null;
+      const body = rest.slice(dollar.length, end);
+      if (/\b(?:drop|truncate|grant|revoke|execute|alter\s+(?:table|role|policy|function)|create\s+(?:role|policy)|set\s+role|reset\s+role)\b/i.test(body)) return null;
+      current += ' BODY_LITERAL ';
+      i += end + dollar.length;
+      continue;
+    }
+    if (rest[0] === "'") {
+      const quoted = /^'(?:[^']|'')*'/.exec(rest)?.[0];
+      if (!quoted || quoted.includes('\\')) return null;
+      current += ' STRING_LITERAL ';
+      i += quoted.length;
+      continue;
+    }
+    if (rest[0] === ';') {
+      if (current.trim()) statements.push(current.trim().replace(/\s+/g, ' ').toLowerCase());
+      current = '';
+    } else current += rest[0];
+    i++;
+  }
+  if (current.trim()) return null; // require a terminating semicolon
+  return statements;
+}
+
 function safeMigration(file) {
   if (!/^supabase\/migrations\/\d{14}_[a-zA-Z0-9_]+\.sql$/.test(file.filename) ||
       file.status !== 'added' || file.previous_filename || file.deletions !== 0 ||
@@ -38,10 +79,37 @@ function safeMigration(file) {
       typeof file.patch !== 'string' || !file.patch.startsWith('@@ ')) return false;
   const lines = file.patch.split('\n').filter(line => line.startsWith('+'));
   if (lines.length !== file.additions) return false;
-  const sql = lines.map(line => line.slice(1)).join('\n');
-  if (!/\b(?:create\s+(?:or\s+replace\s+)?(?:function|table|index|unique\s+index|view|type)|alter\s+table\b)/i.test(sql)) return false;
-  if (/\b(?:drop|truncate|grant|revoke|execute|set\s+role|reset\s+role|create\s+policy|alter\s+policy|disable\s+row\s+level\s+security|no\s+force\s+row\s+level\s+security|alter\s+role|create\s+role|owner\s+to)\b/i.test(sql)) return false;
-  return true;
+  const statements = migrationStatements(lines.map(line => line.slice(1)).join('\n'));
+  if (!statements?.length) return false;
+  const functions = new Set(), revokes = new Set(), grants = new Set();
+  for (const statement of statements) {
+    const definition = /^create or replace function (public\.[a-z_][a-z0-9_]*)\s*\(/.exec(statement);
+    if (definition) {
+      if (!/\bbody_literal\b/.test(statement) ||
+          /\b(?:drop|truncate|grant|revoke|execute|owner\s+to|set\s+role|reset\s+role)\b/.test(statement)) return false;
+      functions.add(definition[1]);
+      continue;
+    }
+    const revoke = /^revoke all(?: privileges)? on function (public\.[a-z_][a-z0-9_]*)\s*(\([a-z0-9_.,\s]*\)) from (?:public,\s*anon|anon,\s*public)$/.exec(statement);
+    const grant = /^grant execute on function (public\.[a-z_][a-z0-9_]*)\s*(\([a-z0-9_.,\s]*\)) to authenticated$/.exec(statement);
+    if (revoke || grant) {
+      const [,name,signature] = revoke ?? grant;
+      (revoke ? revokes : grants).add(name + signature.replace(/\s+/g, ''));
+      continue;
+    }
+    if (/^create (?:unique )?index (?:if not exists )?[a-z_][a-z0-9_]* on public\.[a-z_][a-z0-9_]*\s*\(/.test(statement) &&
+        !/\b(?:drop|truncate|grant|revoke|execute)\b/.test(statement)) continue;
+    if (/^alter table public\.[a-z_][a-z0-9_]* add column (?:if not exists )?[a-z_][a-z0-9_]*\s+[a-z_]/.test(statement) &&
+        !/\b(?:drop|truncate|grant|revoke|execute|rename|disable|owner|alter\s+column|add\s+constraint)\b/.test(statement) &&
+        !/,\s*(?:add|alter|drop|rename|disable|enable|owner)\b/.test(statement)) continue;
+    return false;
+  }
+  // A replacement RPC may need a new signature. Never authorize an unrelated
+  // privilege statement or a grant broader than authenticated execution.
+  const functionName = signature => signature.slice(0, signature.indexOf('('));
+  return [...revokes, ...grants].every(signature => functions.has(functionName(signature))) &&
+    [...grants].every(signature => revokes.has(signature)) &&
+    [...functions].every(name => [...revokes].some(signature => functionName(signature) === name));
 }
 
 const pathPattern = /^(?:src|tests|docs|public|supabase\/(?:migrations|tests))\/[a-zA-Z0-9_./-]+$/;
