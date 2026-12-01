@@ -169,8 +169,11 @@ export function ShiftEditorDrawer({ title, ...editorProps }: ShiftEditorProps & 
         const url = new URL(window.location.href);
         const saved = url.searchParams.get("saved");
         const hash = /^#(roster-shift-[0-9a-f-]{36})$/i.exec(url.hash);
-        const target = (saved === "1" || saved === "edited") && hash
+        const savedTarget = (saved === "1" || saved === "edited") && hash
           ? document.getElementById(hash[1]) : null;
+        const editedShiftTarget = editorProps.shiftId
+          ? document.getElementById(`roster-shift-${editorProps.shiftId}`) : null;
+        const target = savedTarget ?? editedShiftTarget;
         const collapsedControl = target?.closest("tbody")?.querySelector<HTMLElement>('button[aria-expanded="false"]');
         const destination = target?.getClientRects().length ? target
           : collapsedControl ?? (opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length
