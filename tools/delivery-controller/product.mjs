@@ -44,7 +44,7 @@ function safeMigration(file) {
   return true;
 }
 
-const pathPattern = /^(?:src|tests|docs|public|supabase\/migrations)\/[a-zA-Z0-9_./-]+$/;
+const pathPattern = /^(?:src|tests|docs|public|supabase\/(?:migrations|tests))\/[a-zA-Z0-9_./-]+$/;
 export const validPath = path => typeof path === 'string' && pathPattern.test(path) &&
   !path.split('/').some(part => part === '.' || part === '..' || !part) && !isManagedFile(path) && !/^(?:src\/(?:middleware|proxy)\.|docs\/agent-work\/|tests\/(?:delivery-controller|agent-evidence|ci-repair|phase2))/i.test(path);
 const overlaps = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/') ||
