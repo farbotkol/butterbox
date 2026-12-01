@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { standingPolicyPrompt } from './product.mjs';
 
 // Native repair is opt-in at deployment; a lease must finish before changing modes.
 export function repairMode(value) {
@@ -153,7 +154,8 @@ export async function nativeRetry(input) {
   const message = '@copilot Please repair the outstanding validation failures for issue #' + lease.issue +
     ' on this existing PR only. Expected starting head: ' + head + '. Retry ' + record.attempt +
     ' of ' + limits.attempts + '. Inspect failed logs and reproduce failures. Preserve all existing acceptance criteria, security controls, and business rules. Only modify approved paths: ' +
-    input.scope.paths.join(', ') + '. Do not merge, change workflows or weaken tests.\n' + diagnostic +
+    input.scope.paths.join(', ') + '. Do not merge, change workflows or weaken tests.\n' +
+    (input.scope.policyDigest ? standingPolicyPrompt + '\n' : '') + diagnostic +
     feedback;
   try {
     await comment(pr.number,message);
