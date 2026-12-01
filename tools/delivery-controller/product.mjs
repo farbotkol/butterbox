@@ -1,5 +1,48 @@
 import { parseAcceptanceCriteria, isManagedFile } from '../agent-evidence/evidence.mjs';
 import { isSha } from './handoff.mjs';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+
+// The scheduled controller loads this from its trusted Development checkout,
+// never from the product PR. A lease pins the exact policy bytes.
+const policyBytes = readFileSync(new URL('../../.github/autonomy-policy.json', import.meta.url));
+const policy = JSON.parse(policyBytes);
+export const standingPolicyDigest = createHash('sha256').update(policyBytes).digest('hex');
+const inArea = (path, area) => path === area || path.startsWith(area + '/');
+const areas = [...policy.automaticPaths, ...policy.conditionalPaths];
+if (policy.version !== 1 || !areas.length || new Set(areas).size !== areas.length ||
+    areas.some(area => !/^(?:src|tests|docs|public|supabase\/(?:migrations|tests))(?:\/[a-zA-Z0-9_-]+)*$/.test(area)) ||
+    policy.migration.newFilesOnly !== true || policy.migration.requireIndependentReview !== true ||
+    JSON.stringify(policy.migration.requiredChecks) !== '["database","targeted"]' ||
+    typeof policy.reviewCriterion !== 'string' || !policy.reviewCriterion.trim())
+  throw new Error('Invalid standing autonomy policy; fail closed');
+
+export const standingPolicyPrompt = 'The repository standing policy authorizes necessary technical changes within the listed areas, even when the issue names narrower work areas. ' +
+  'The original story requirements are fixed. Read .github/autonomy-policy.json. Protected paths and governance are excluded. ' +
+  'Database changes must be new backward-compatible migration files, preserve data and existing access controls, and include relevant database, concurrency and denial tests. ' +
+  'No destructive SQL, privilege or access-policy changes, production changes, unrelated work or test weakening.';
+
+export const standingMigrationChecks = [...policy.migration.requiredChecks];
+export function standingPath(path) {
+  return validPath(path) && areas.some(area => inArea(path, area)) &&
+    !policy.protectedPaths.some(area => inArea(path.toLowerCase(), area.toLowerCase())) &&
+    !policy.protectedPrefixes.some(prefix => path.toLowerCase().startsWith(prefix.toLowerCase()));
+}
+
+// Conservative pre-screen, NOT a SQL parser or a substitute for independent
+// review. Unknown/truncated migrations and edits to migration history fail closed.
+function safeMigration(file) {
+  if (!/^supabase\/migrations\/\d{14}_[a-zA-Z0-9_]+\.sql$/.test(file.filename) ||
+      file.status !== 'added' || file.previous_filename || file.deletions !== 0 ||
+      !Number.isSafeInteger(file.additions) || file.additions <= 0 ||
+      typeof file.patch !== 'string' || !file.patch.startsWith('@@ ')) return false;
+  const lines = file.patch.split('\n').filter(line => line.startsWith('+'));
+  if (lines.length !== file.additions) return false;
+  const sql = lines.map(line => line.slice(1)).join('\n');
+  if (!/\b(?:create\s+(?:or\s+replace\s+)?(?:function|table|index|unique\s+index|view|type)|alter\s+table\b)/i.test(sql)) return false;
+  if (/\b(?:drop|truncate|grant|revoke|execute|set\s+role|reset\s+role|create\s+policy|alter\s+policy|disable\s+row\s+level\s+security|no\s+force\s+row\s+level\s+security|alter\s+role|create\s+role|owner\s+to)\b/i.test(sql)) return false;
+  return true;
+}
 
 const pathPattern = /^(?:src|tests|docs|public|supabase\/migrations)\/[a-zA-Z0-9_./-]+$/;
 export const validPath = path => typeof path === 'string' && pathPattern.test(path) &&
@@ -7,7 +50,7 @@ export const validPath = path => typeof path === 'string' && pathPattern.test(pa
 const overlaps = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/') ||
   (a.startsWith('supabase/') && b.startsWith('supabase/'));
 
-export function productScope(issue, plannedPaths) {
+export function productScope(issue, plannedPaths, policyDigest) {
   // Reconciliation appends an audit record, not new authorised scope or criteria.
   // Only closed completed issues may use the original body for replay; acceptance
   // still independently verifies the digest, closure actor, evidence and writer.
@@ -19,6 +62,15 @@ export function productScope(issue, plannedPaths) {
     .map(line => /^- `([^`]+)`$/.exec(line.trim())?.[1]?.replace(/\/$/, '')) : plannedPaths;
   const criteria = parseAcceptanceCriteria(body).map(row => row.description);
   if (!criteria.length && body.trim()) criteria.push(issue.title + '\n' + body.trim());
+  if (policyDigest !== undefined) {
+    if (policyDigest !== standingPolicyDigest || sections.length > 1 || !criteria.length)
+      return null;
+    // Issue paths are implementation hints under standing authorization. The
+    // immutable issue digest still pins all original requirements.
+    if (plannedPaths !== undefined && JSON.stringify(plannedPaths) !== JSON.stringify(areas)) return null;
+    return { paths: [...areas], criteria: [...new Set([...criteria, policy.reviewCriterion])],
+      issue: issue.number, policyDigest };
+  }
   return sections.length <= 1 && Array.isArray(paths) && paths.length > 0 && paths.length <= 30 &&
     paths.every(validPath) && new Set(paths).size === paths.length && criteria.length > 0 ?
     { paths, criteria: [...new Set(criteria)], issue: issue.number } : null;
@@ -42,6 +94,14 @@ export function scopedProductFiles(scope, files) {
       scope.paths.some(area => path === area || path.startsWith(area + '/'))) ||
       !paths.some(path => /^(src|public|supabase|docs)\//.test(path)))
     throw new Error('Product PR changes paths outside its approved scope or lacks a product change');
+  if (scope.policyDigest !== undefined) {
+    if (scope.policyDigest !== standingPolicyDigest || !paths.every(standingPath))
+      throw new Error('Product PR changes paths protected by standing autonomy policy');
+    if (files.some(file => file.filename.startsWith('supabase/migrations/') && !safeMigration(file)))
+      throw new Error('Product PR migration is destructive, changes permissions, or lacks complete additive migration evidence');
+    if (files.some(file => file.previous_filename?.startsWith('supabase/migrations/')))
+      throw new Error('Product PR cannot rename or copy migration history');
+  }
   return paths;
 }
 
