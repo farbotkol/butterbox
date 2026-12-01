@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { reconcileProductMetadata } from '../tools/delivery-controller/product-metadata.mjs';
-import { productScope, scopedProductFiles } from '../tools/delivery-controller/product.mjs';
+import { productScope, scopedProductFiles, standingPolicyDigest, standingMigrationChecks } from '../tools/delivery-controller/product.mjs';
 import { repairDiagnostic, repairProduct } from '../tools/delivery-controller/product-repair.mjs';
 import { recoveryInstructions } from '../tools/delivery-controller/parked-product.mjs';
 import { selectReadyIssue } from '../tools/delivery-controller/queue.mjs';
@@ -555,4 +555,66 @@ test('native acceptance repair forwards actual findings once, waits, then stops 
     acceptanceRejection:{...rejection,binding:{...rejection.binding,head:newHead},commentId:43}};
   assert.equal(await nativeRetry(next),'started');
   assert.equal(comments.length,2);
+});
+
+
+test('standing policy authorizes ordinary technical dependencies outside issue hints, but never governance', () => {
+  const issue = {number:348, state:'open', title:'Roster draft editing',
+    body:'## Autonomy scope\n- \x60src/app/roster\x60\n\n## Acceptance criteria\n- Preserve concurrent edits'};
+  const legacy = productScope(issue);
+  const scope = productScope(issue, undefined, standingPolicyDigest);
+  assert.equal(scope.criteria[0], legacy.criteria[0]);
+  assert.equal(scope.criteria.length, legacy.criteria.length + 1);
+  assert.equal(scope.policyDigest, standingPolicyDigest);
+  assert.deepEqual(scope.contextPaths, ['src/app/roster']);
+  assert.deepEqual(productScope(issue, scope.paths, standingPolicyDigest), scope);
+  assert.equal(productScope(issue, scope.paths, '0'.repeat(64)), null);
+  assert.equal(productScope(issue, ['src/app/roster'], standingPolicyDigest), null);
+  const change = filename => ({filename,status:'modified'});
+  assert.throws(() => scopedProductFiles(legacy, [change('src/lib/shift-form.ts')]), /outside/);
+  assert.deepEqual(scopedProductFiles(scope, [change('src/lib/shift-form.ts'), change('tests/shift-form.test.mjs')]),
+    ['src/lib/shift-form.ts','tests/shift-form.test.mjs']);
+  for (const filename of ['.github/autonomy-policy.json','AGENTS.md','tools/delivery-controller/product.mjs',
+    'src/proxy.ts','src/app/auth/callback/route.ts','src/lib/permissions-directory.ts',
+    'tests/delivery-controller-product.test.mjs','tests/helpers/setup.mjs','docs/DECISION_LOG.md','supabase/config.toml']) {
+    assert.throws(() => scopedProductFiles(scope,[change(filename)]), /outside|protected/);
+  }
+  assert.throws(() => scopedProductFiles(scope,[{filename:'src/lib/safe.ts',previous_filename:'src/lib/permissions-directory.ts',status:'renamed'}]), /protected/);
+});
+
+test('standing policy permits new additive RPC migrations with exact restrictive ACLs and database tests', () => {
+  const scope = productScope({number:348,state:'open',title:'Atomic editing',body:'## Acceptance criteria\n- Protect stale edits'},undefined,standingPolicyDigest);
+  const sql = [
+    'create or replace function public.update_draft_shift(p_shift_id uuid, p_expected_updated_at timestamp with time zone)',
+    'returns void language plpgsql security definer set search_path = public, pg_temp as $$',
+    'begin',
+    '  update public.shifts set role_title = role_title where id = p_shift_id and updated_at = p_expected_updated_at;',
+    'end;','$$;',
+    'revoke all on function public.update_draft_shift(uuid, timestamptz) from public, anon;',
+    'grant execute on function public.update_draft_shift(uuid, timestamptz) to authenticated;',
+  ].join('\n');
+  const migration = (text, overrides={}) => {
+    const lines=text.split('\n');
+    return {filename:'supabase/migrations/20261201010000_atomic_shift.sql',status:'added',
+      additions:lines.length,deletions:0,patch:'@@ -0,0 +1,'+lines.length+' @@\n'+lines.map(line=>'+'+line).join('\n'),...overrides};
+  };
+  const testFile={filename:'supabase/tests/database/edit_draft_shifts.test.sql',status:'modified'};
+  assert.deepEqual(standingMigrationChecks,['database','targeted']);
+  assert.deepEqual(scopedProductFiles(scope,[migration(sql),testFile]),[migration(sql).filename,testFile.filename]);
+  assert.equal(scopedProductFiles(scope,[migration('alter table public.shifts add column if not exists revision integer;')]).length,1);
+  assert.equal(scopedProductFiles(scope,[migration('create index if not exists shifts_revision_idx on public.shifts (updated_at);')]).length,1);
+  for (const unsafe of [
+    migration(sql+'\ndelete from public.shifts;'),
+    migration(sql+'\nalter table public.shifts disable row level security;'),
+    migration(sql+'\ndrop table public.shifts;'),
+    migration(sql.replace('to authenticated;','to anon;')),
+    migration(sql.replaceAll('uuid, timestamptz','uuid, timestamp')),
+    migration(sql.replace(/^revoke.*\n/m,'')),
+    migration(sql.replace('  update public.shifts','  execute '+ "'drop table public.shifts';"+'\n  update public.shifts')),
+    migration(sql,{status:'modified'}),
+    migration(sql,{additions:999}),
+    migration('alter table public.shifts add column revision integer, drop column updated_at;'),
+    migration('alter table public.shifts rename column updated_at to revision;'),
+  ]) assert.throws(()=>scopedProductFiles(scope,[unsafe]),/migration/);
+  assert.throws(()=>scopedProductFiles(scope,[testFile]),/lacks a product change/);
 });

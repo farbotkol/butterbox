@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "automaticPaths": [
+    "src",
+    "tests",
+    "docs",
+    "public",
+    "supabase/tests"
+  ],
+  "conditionalPaths": [
+    "supabase/migrations"
+  ],
+  "protectedPaths": [
+    "src/proxy.ts",
+    "src/middleware.ts",
+    "src/instrumentation.ts",
+    "src/app/auth",
+    "src/lib/supabase",
+    "src/lib/permissions-directory.ts",
+    "src/lib/auth-errors.ts",
+    "src/lib/auth-urls.ts",
+    "src/lib/xero-oauth-server.ts",
+    "docs/DECISION_LOG.md",
+    "docs/CI_TEST_STRATEGY.md",
+    "docs/HOSTED_DEVELOPMENT_DATABASE.md",
+    "docs/LOCAL_CI_TESTING.md",
+    "docs/agent-handoffs",
+    "docs/agent-status",
+    "docs/agent-work",
+    "docs/evidence",
+    "docs/ai-governance-foundation.md",
+    "docs/agent-evidence-reconciliation.md",
+    "docs/github-issues-workflow.md",
+    "tests/helpers",
+    "tests/fixtures"
+  ],
+  "protectedPrefixes": [
+    "docs/delivery-controller-",
+    "docs/copilot-",
+    "docs/phase2-",
+    "tests/delivery-controller-",
+    "tests/agent-",
+    "tests/ci-repair-",
+    "tests/phase2-",
+    "tests/pr-coordination-",
+    "tests/change-aware-",
+    "tests/test-env."
+  ],
+  "migration": {
+    "newFilesOnly": true,
+    "requiredChecks": [
+      "database",
+      "targeted"
+    ],
+    "requireIndependentReview": true,
+    "allowedOperations": [
+      "replace-rpc",
+      "add-index",
+      "add-column"
+    ],
+    "rpcPermissionBoundary": "Matching signature must revoke PUBLIC and anon. Only authenticated execution may be granted; independent review must confirm no access expansion."
+  },
+  "reviewCriterion": "All changes are necessary and proportionate to the original story. Preserve existing business rules, tenant isolation, authentication, authorization, data retention, test integrity and approved requirements. For any new database migration, verify backward compatibility, no destructive or access-policy changes, preservation of existing RPC privileges and tenant checks, and relevant database/concurrency and negative tests. Reject unrelated or unsafe changes; do not infer safety from green CI alone.",
+  "humanApproval": "Changes outside the permitted roots, governance, credentials, infrastructure, security/access-policy changes, destructive migrations, or changes to business requirements require a separate owner-approved change."
+}
