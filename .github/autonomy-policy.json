@@ -52,7 +52,13 @@
       "database",
       "targeted"
     ],
-    "requireIndependentReview": true
+    "requireIndependentReview": true,
+    "allowedOperations": [
+      "replace-rpc",
+      "add-index",
+      "add-column"
+    ],
+    "rpcPermissionBoundary": "Matching signature must revoke PUBLIC and anon. Only authenticated execution may be granted; independent review must confirm no access expansion."
   },
   "reviewCriterion": "All changes are necessary and proportionate to the original story. Preserve existing business rules, tenant isolation, authentication, authorization, data retention, test integrity and approved requirements. For any new database migration, verify backward compatibility, no destructive or access-policy changes, preservation of existing RPC privileges and tenant checks, and relevant database/concurrency and negative tests. Reject unrelated or unsafe changes; do not infer safety from green CI alone.",
   "humanApproval": "Changes outside the permitted roots, governance, credentials, infrastructure, security/access-policy changes, destructive migrations, or changes to business requirements require a separate owner-approved change."
