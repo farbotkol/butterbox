@@ -72,6 +72,31 @@ function migrationStatements(sql) {
   return statements;
 }
 
+// Restrict automatic RPCs to signatures we can match exactly to their ACLs.
+// PostgreSQL accepts more complex signatures; those require separate review.
+const rpcTypeAliases = new Map([
+  ['timestamp', 'timestamp'], ['timestamp without time zone', 'timestamp'],
+  ['timestamptz', 'timestamptz'], ['timestamp with time zone', 'timestamptz'],
+  ['int', 'integer'], ['int4', 'integer'], ['integer', 'integer'],
+  ['int8', 'bigint'], ['bigint', 'bigint'], ['int2', 'smallint'], ['smallint', 'smallint'],
+  ['bool', 'boolean'], ['boolean', 'boolean'], ['varchar', 'varchar'], ['character varying', 'varchar'],
+  ...['uuid', 'text', 'date', 'time', 'numeric', 'json', 'jsonb', 'real', 'double precision', 'bytea'].map(type => [type, type]),
+]);
+function rpcSignature(name, args, named = false) {
+  const types = args.trim() ? args.split(',').map(arg => {
+    let value = arg.trim();
+    if (named) {
+      const match = /^(?:in\s+)?[a-z_][a-z0-9_]*\s+(.+)$/.exec(value);
+      if (!match) return null;
+      value = match[1];
+    }
+    const array = value.endsWith('[]');
+    const type = rpcTypeAliases.get(array ? value.slice(0, -2).trim() : value);
+    return type ? type + (array ? '[]' : '') : null;
+  }) : [];
+  return types.some(type => type === null) ? null : name + '(' + types.join(',') + ')';
+}
+
 function safeMigration(file) {
   if (!/^supabase\/migrations\/\d{14}_[a-zA-Z0-9_]+\.sql$/.test(file.filename) ||
       file.status !== 'added' || file.previous_filename || file.deletions !== 0 ||
@@ -83,18 +108,22 @@ function safeMigration(file) {
   if (!statements?.length) return false;
   const functions = new Set(), revokes = new Set(), grants = new Set();
   for (const statement of statements) {
-    const definition = /^create or replace function (public\.[a-z_][a-z0-9_]*)\s*\(/.exec(statement);
+    const definition = /^create or replace function (public\.[a-z_][a-z0-9_]*)\s*\(([^()]*)\)\s+returns\b/.exec(statement);
     if (definition) {
       if (!/\bbody_literal\b/.test(statement) ||
           /\b(?:drop|truncate|grant|revoke|execute|owner\s+to|set\s+role|reset\s+role)\b/.test(statement)) return false;
-      functions.add(definition[1]);
+      const signature = rpcSignature(definition[1], definition[2], true);
+      if (!signature || functions.has(signature)) return false;
+      functions.add(signature);
       continue;
     }
-    const revoke = /^revoke all(?: privileges)? on function (public\.[a-z_][a-z0-9_]*)\s*(\([a-z0-9_.,\s]*\)) from (?:public,\s*anon|anon,\s*public)$/.exec(statement);
-    const grant = /^grant execute on function (public\.[a-z_][a-z0-9_]*)\s*(\([a-z0-9_.,\s]*\)) to authenticated$/.exec(statement);
+    const revoke = /^revoke all(?: privileges)? on function (public\.[a-z_][a-z0-9_]*)\s*\(([a-z0-9_.,\[\]\s]*)\) from (?:public,\s*anon|anon,\s*public)$/.exec(statement);
+    const grant = /^grant execute on function (public\.[a-z_][a-z0-9_]*)\s*\(([a-z0-9_.,\[\]\s]*)\) to authenticated$/.exec(statement);
     if (revoke || grant) {
       const [,name,signature] = revoke ?? grant;
-      (revoke ? revokes : grants).add(name + signature.replace(/\s+/g, ''));
+      const canonical = rpcSignature(name, signature);
+      if (!canonical) return false;
+      (revoke ? revokes : grants).add(canonical);
       continue;
     }
     if (/^create (?:unique )?index (?:if not exists )?[a-z_][a-z0-9_]* on public\.[a-z_][a-z0-9_]*\s*\(/.test(statement) &&
@@ -106,10 +135,9 @@ function safeMigration(file) {
   }
   // A replacement RPC may need a new signature. Never authorize an unrelated
   // privilege statement or a grant broader than authenticated execution.
-  const functionName = signature => signature.slice(0, signature.indexOf('('));
-  return [...revokes, ...grants].every(signature => functions.has(functionName(signature))) &&
+  return [...revokes, ...grants].every(signature => functions.has(signature)) &&
     [...grants].every(signature => revokes.has(signature)) &&
-    [...functions].every(name => [...revokes].some(signature => functionName(signature) === name));
+    [...functions].every(signature => revokes.has(signature));
 }
 
 const pathPattern = /^(?:src|tests|docs|public|supabase\/(?:migrations|tests))\/[a-zA-Z0-9_./-]+$/;
