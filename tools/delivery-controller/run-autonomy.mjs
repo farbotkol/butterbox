@@ -6,7 +6,7 @@ import { repairMode, nativeRetry, nativeLimits } from './native-repair.mjs';
 import { repairProduct } from './product-repair.mjs';
 import { copilotAssessment, copilotRepair, verifyAssessmentConnectivity } from './copilot-cli.mjs';
 import { inferProductAcceptance } from './product-acceptance.mjs';
-import { productScope, conflictsWithProduct, validPath } from './product.mjs';
+import { productScope, conflictsWithProduct, validPath, standingPolicyDigest, standingPolicyPrompt } from './product.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { appendFileSync } from 'node:fs';
@@ -245,11 +245,10 @@ async function main() {
       throw new Error('Unpark requires a canonical issue number');
     const { issue, approved } = await approval(Number(input));
     if (!approved || !selectReadyIssue({ issues: [issue], prs: [], activeTasks: [], p0Only: true, dependencyMode, lease: { state: 'free' } }).issue ||
-        (!acceptanceIssues.includes(issue.number) && !productScope(issue) && !await planScope(issue, developmentSha(await gh('/git/ref/heads/' + development)))))
+        (!acceptanceIssues.includes(issue.number) && !productScope(issue, undefined, standingPolicyDigest)))
       throw new Error('Issue has not been reauthorised with viable scope and dependencies');
     if (!acceptanceIssues.includes(issue.number)) {
-      const scope = productScope(issue) ?? productScope(issue,
-        await planScope(issue, developmentSha(await gh('/git/ref/heads/' + development))));
+      const scope = productScope(issue, undefined, standingPolicyDigest);
       if (!scope) throw new Error('Parked story scope is unavailable');
       const tasksApi = withTaskInventory(agentTasksApi({ token: agentToken, repository: repo, request }), leaseApi, { readOnly: true });
       await recordRecoverySource({ gh, paged, leaseApi, tasksApi, issue, expected: process.env.EXPECTED_LEASE_TAG_SHA,
@@ -323,13 +322,13 @@ async function main() {
     },
     advance: () => runAcceptanceCycle({ repository: repo, gh, paged, tasksApi, leaseApi, runId, report,
       approval, repairBusy, readyPull, closingIssues, infer, assessor: 'copilot-cli-independent-v1', planScope,
-      repair, nativeRepairControl: mode === 'native' ? agentMerge : undefined, recoverySource: issue => recoveryInstructions(paged, issue), p0Only: true, dependencyMode }),
+      repair, nativeRepairControl: mode === 'native' ? agentMerge : undefined, recoverySource: issue => recoveryInstructions(paged, issue), p0Only: true, dependencyMode, policyDigest: standingPolicyDigest }),
   });
   if (!healthy) process.exitCode = 1;
 }
 
 export async function runAcceptanceCycle({ repository, gh, paged, tasksApi, leaseApi, runId, report, approval,
-  repairBusy, readyPull, closingIssues, infer, assessor, planScope, repair, nativeRepairControl, recoverySource, p0Only = false, dependencyMode = 'legacy' }) {
+  repairBusy, readyPull, closingIssues, infer, assessor, planScope, repair, nativeRepairControl, recoverySource, p0Only = false, dependencyMode = 'legacy', policyDigest }) {
   const current = await readLease(leaseApi);
   if (current) {
     if (p0Only && !/^p0(?:\.\d{2})?$/.test(current.priority ?? '')) {
@@ -369,8 +368,11 @@ export async function runAcceptanceCycle({ repository, gh, paged, tasksApi, leas
         continue;
       }
       if (!acceptanceIssues.includes(row.number)) {
-        const scope = productScope(issue, lease?.issue === issue.number ? lease.scopePaths : undefined) ??
-          productScope(issue, await planScope?.(issue, baseSha));
+        const pinned = lease?.issue === issue.number ? lease : null;
+        const policy = pinned ? pinned.scopePolicyDigest : policyDigest;
+        const scope = policy === undefined
+          ? productScope(issue, pinned?.scopePaths) ?? productScope(issue, await planScope?.(issue, baseSha))
+          : productScope(issue, pinned?.scopePaths, policy);
         if (!scope || !closingIssues) {
           report('PRODUCT_SCOPE_BLOCKED #' + row.number + ': owner-approved work area or lifecycle verification unavailable.');
           continue;
@@ -402,7 +404,7 @@ export async function runAcceptanceCycle({ repository, gh, paged, tasksApi, leas
   const number = issue.number;
   const acquired = await acquireLease(leaseApi, {
     issue: number, runId, baseSha: initial.baseSha, issueDigest: issueDigest(issue),
-    priority: queuePriority(issue).label, scopePaths: initial.scope?.paths,
+    priority: queuePriority(issue).label, scopePaths: initial.scope?.paths, scopePolicyDigest: initial.scope?.policyDigest,
   });
   if (!acquired.acquired) {
     report('LEASE_CONFLICT: another controller owns ' + acquired.holder.runId);
@@ -423,7 +425,9 @@ export async function runAcceptanceCycle({ repository, gh, paged, tasksApi, leas
   }
   if (held?.tagSha !== acquired.tagSha || held.runId !== runId) throw new Error('Lease changed before dispatch');
   if (final.selection.issue !== number || final.issue.updated_at !== issue.updated_at ||
-      issueDigest(final.issue) !== held.issueDigest || final.baseSha !== initial.baseSha) {
+      issueDigest(final.issue) !== held.issueDigest || final.baseSha !== initial.baseSha ||
+      final.scope?.policyDigest !== held.scopePolicyDigest ||
+      (held.scopePolicyDigest && JSON.stringify(final.scope?.paths) !== JSON.stringify(held.scopePaths))) {
     await releaseLease(leaseApi, { runId, expectedTagSha: acquired.tagSha, confirmedWriterStopped: true,
       compareAndDelete: true });
     report('POST_LEASE_BLOCK: GitHub evidence changed. Released the unused lease before task creation.');
@@ -438,6 +442,7 @@ export async function runAcceptanceCycle({ repository, gh, paged, tasksApi, leas
     proof ? 'Read its issue and AGENTS.md. Add only ' + proof.path + ' with exactly the content in the issue.' :
       'Read its issue and AGENTS.md. Work only in the approved Autonomy scope: ' + initial.scope.paths.join(', ') +
       '. Use proportionate tests for the requested behavior. Explain actual test results and any gaps in the PR.',
+    ...(initial.scope?.policyDigest ? [standingPolicyPrompt] : []),
     'Open a draft PR. Use this body with one marker per line and no GitHub issue closing keywords:',
     'Refs #' + number,
     ...(proof ? ['<!-- butterbox-issue: ' + number + ' -->', '<!-- butterbox-evidence: ' + proof.path + ' -->'] : []),
