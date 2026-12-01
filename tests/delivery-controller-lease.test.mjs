@@ -105,3 +105,15 @@ test('owner re-entry requires the exact parking tag, original priority and no li
   await unparkIssue(api, 401, sha, 'p2.01');
   assert.equal(deleted, true);
 });
+
+test('standing policy identity is pinned to the immutable lease and malformed identities fail closed',async()=>{
+ const api=fakeApi();
+ const digest='b'.repeat(64);
+ const scopePaths=['src','tests','supabase/migrations'];
+ await assert.rejects(acquireLease(api,{...args('owner'),scopePolicyDigest:'bad',scopePaths}),/Invalid lease policy/);
+ await assert.rejects(acquireLease(api,{...args('owner'),scopePolicyDigest:digest}),/Invalid lease policy/);
+ await acquireLease(api,{...args('owner'),scopePolicyDigest:digest,scopePaths});
+ const current=await readLease(api);
+ assert.equal(current.scopePolicyDigest,digest);
+ assert.deepEqual(current.scopePaths,scopePaths);
+});
