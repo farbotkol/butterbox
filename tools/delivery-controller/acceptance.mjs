@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { assessHandoff, development, isSha, taskMarker } from './handoff.mjs';
 import { readLease, recordParking, releaseLease } from './lease.mjs';
 import { canonicalIssueNumber } from '../agent-evidence/evidence.mjs';
-import { productScope, scopedProductFiles, readProductDiff, conflictsWithProduct, sameSquashFiles } from './product.mjs';
+import { productScope, scopedProductFiles, readProductDiff, conflictsWithProduct, sameSquashFiles, standingMigrationChecks } from './product.mjs';
 import { productAcceptance, developmentDeployment } from './product-acceptance.mjs';
 import { assessDevelopmentDrift } from './development-drift.mjs';
 import { readTaskDetails, readLeaseCandidates } from './task-inventory.mjs';
@@ -142,7 +142,7 @@ export async function advanceAcceptance({ repository, gh, paged, tasksApi, lease
     assert(!repair, 'CI repair may still be writing');
     if (!parking) {
       assert(issueDigest(issue) === lease.issueDigest, 'Issue requirements changed after lease acquisition');
-      if (product) assert(productScope(issue, lease.scopePaths) && Array.isArray(issue.assignees) && !issue.assignees.length,
+      if (product) assert(productScope(issue, lease.scopePaths, lease.scopePolicyDigest) && Array.isArray(issue.assignees) && !issue.assignees.length,
         'Missing approved product scope or issue has a competing assignee');
     }
     return { issue, openPRs, result: assessHandoff({ lease, tasks, openPRs, issue, product }) };
@@ -199,7 +199,7 @@ export async function advanceAcceptance({ repository, gh, paged, tasksApi, lease
   }
 
   const { task, artifact } = result;
-  const scope = product && productScope(issue, lease.scopePaths);
+  const scope = product && productScope(issue, lease.scopePaths, lease.scopePolicyDigest);
   const { path, bytes } = product ? {} : proofFor(lease.issue);
   const matching = openPRs.filter(pr => pr.id === artifact || pr.number === artifact);
   assert(matching.length <= 1, 'Ambiguous task PR exists');
@@ -267,7 +267,9 @@ export async function advanceAcceptance({ repository, gh, paged, tasksApi, lease
       files[0].filename === path && files[0].status === 'added' && isSha(files[0].sha) &&
       compareProof(headProof, bytes, files[0].sha), 'PR does not add exactly the approved proof file and bytes');
     const mergedAt = time(pr.merged_at);
-    const names = product ? [...requiredChecks, 'product-criteria'] : requiredChecks;
+    const migrationChecks = scope?.policyDigest && productPaths.some(path => path.startsWith('supabase/migrations/'))
+      ? standingMigrationChecks : [];
+    const names = product ? [...requiredChecks, ...migrationChecks, 'product-criteria'] : requiredChecks;
     const boundary = pr.merged === true ? mergedAt : now();
     const tip = developmentSha(ref);
     // Validate only bounded, complete forward ancestry. The original lease remains immutable.
@@ -374,7 +376,7 @@ export async function advanceAcceptance({ repository, gh, paged, tasksApi, lease
       row.name === name && row.app?.id === 15368 && row.head_sha === head && time(row.started_at) <= boundary).sort((a, b) => b.id - a.id)[0]);
     if (latestAdvisory.some(row => row?.status === 'completed' && ['failure', 'timed_out'].includes(row.conclusion)) &&
         await recover()) return;
-    const evidence = [...ci, ...latestAdvisory.filter(row => row?.status === 'completed' && row.conclusion === 'success' &&
+    const evidence = [...ci, ...latestAdvisory.filter(row => !names.includes(row?.name) && row?.status === 'completed' && row.conclusion === 'success' &&
       time(row.completed_at) <= boundary && /^https:\/\/github\.com\/farbotkol\/butterbox\/actions\/runs\/\d+\/job\/\d+$/.test(row.html_url ?? ''))
       .map(row => row.name + ' ' + row.html_url)];
     if (product) {
