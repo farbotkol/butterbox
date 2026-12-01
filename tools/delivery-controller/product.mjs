@@ -13,6 +13,8 @@ const areas = [...policy.automaticPaths, ...policy.conditionalPaths];
 if (policy.version !== 1 || !areas.length || new Set(areas).size !== areas.length ||
     areas.some(area => !/^(?:src|tests|docs|public|supabase\/(?:migrations|tests))(?:\/[a-zA-Z0-9_-]+)*$/.test(area)) ||
     policy.migration.newFilesOnly !== true || policy.migration.requireIndependentReview !== true ||
+    !Array.isArray(policy.migration.allowedOperations) || !policy.migration.allowedOperations.length ||
+    policy.migration.allowedOperations.some(op => !['replace-rpc', 'add-index', 'add-column'].includes(op)) ||
     JSON.stringify(policy.migration.requiredChecks) !== '["database","targeted"]' ||
     typeof policy.reviewCriterion !== 'string' || !policy.reviewCriterion.trim())
   throw new Error('Invalid standing autonomy policy; fail closed');
@@ -110,6 +112,7 @@ function safeMigration(file) {
   for (const statement of statements) {
     const definition = /^create or replace function (public\.[a-z_][a-z0-9_]*)\s*\(([^()]*)\)\s+returns\b/.exec(statement);
     if (definition) {
+      if (!policy.migration.allowedOperations.includes('replace-rpc')) return false;
       if (!/\bbody_literal\b/.test(statement) ||
           /\b(?:drop|truncate|grant|revoke|execute|owner\s+to|set\s+role|reset\s+role)\b/.test(statement)) return false;
       const signature = rpcSignature(definition[1], definition[2], true);
@@ -126,9 +129,9 @@ function safeMigration(file) {
       (revoke ? revokes : grants).add(canonical);
       continue;
     }
-    if (/^create (?:unique )?index (?:if not exists )?[a-z_][a-z0-9_]* on public\.[a-z_][a-z0-9_]*\s*\(/.test(statement) &&
+    if (policy.migration.allowedOperations.includes('add-index') && /^create (?:unique )?index (?:if not exists )?[a-z_][a-z0-9_]* on public\.[a-z_][a-z0-9_]*\s*\(/.test(statement) &&
         !/\b(?:drop|truncate|grant|revoke|execute)\b/.test(statement)) continue;
-    if (/^alter table public\.[a-z_][a-z0-9_]* add column (?:if not exists )?[a-z_][a-z0-9_]*\s+[a-z_]/.test(statement) &&
+    if (policy.migration.allowedOperations.includes('add-column') && /^alter table public\.[a-z_][a-z0-9_]* add column (?:if not exists )?[a-z_][a-z0-9_]*\s+[a-z_]/.test(statement) &&
         !/\b(?:drop|truncate|grant|revoke|execute|rename|disable|owner|alter\s+column|add\s+constraint)\b/.test(statement) &&
         !/,\s*(?:add|alter|drop|rename|disable|enable|owner)\b/.test(statement)) continue;
     return false;
@@ -165,7 +168,7 @@ export function productScope(issue, plannedPaths, policyDigest) {
     // immutable issue digest still pins all original requirements.
     if (plannedPaths !== undefined && JSON.stringify(plannedPaths) !== JSON.stringify(areas)) return null;
     return { paths: [...areas], criteria: [...new Set([...criteria, policy.reviewCriterion])],
-      issue: issue.number, policyDigest };
+      issue: issue.number, policyDigest, contextPaths: Array.isArray(paths) ? paths.filter(standingPath) : [] };
   }
   return sections.length <= 1 && Array.isArray(paths) && paths.length > 0 && paths.length <= 30 &&
     paths.every(validPath) && new Set(paths).size === paths.length && criteria.length > 0 ?
@@ -188,7 +191,7 @@ export function scopedProductFiles(scope, files) {
   const paths = changedPaths(files);
   if (!paths.every(path => validPath(path) &&
       scope.paths.some(area => path === area || path.startsWith(area + '/'))) ||
-      !paths.some(path => /^(src|public|supabase|docs)\//.test(path)))
+      !paths.some(path => /^(src|public|supabase\/migrations|docs)\//.test(path)))
     throw new Error('Product PR changes paths outside its approved scope or lacks a product change');
   if (scope.policyDigest !== undefined) {
     if (scope.policyDigest !== standingPolicyDigest || !paths.every(standingPath))
