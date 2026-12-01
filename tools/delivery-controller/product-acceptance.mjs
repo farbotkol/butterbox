@@ -106,7 +106,7 @@ export async function productAcceptance({ gh, paged, infer, lease, pr, scope, fi
 
   const route = '/issues/' + lease.issue + '/comments';
   const binding = { model: assessor, lease: lease.tagSha, issue: lease.issue, requirements: lease.issueDigest,
-    pr: pr.number, head: pr.head.sha, diff: digest(files.map(file =>
+    pr: pr.number, head: pr.head.sha, ...(scope.policyDigest ? { policy: scope.policyDigest } : {}), diff: digest(files.map(file =>
       [file.filename, file.previous_filename, file.status, file.sha, file.patch]).sort()), ci };
   const read = async (rejection = false) => {
     const marker = rejection ? rejectionPrefix : prefix;
@@ -155,7 +155,7 @@ export async function productAcceptance({ gh, paged, infer, lease, pr, scope, fi
     const after = file.status !== 'removed' ? await read(file.filename, binding.head, file.sha) : '';
     return { ...file, patch: 'Complete file before change:\n' + before + '\nComplete file at exact head:\n' + after };
   }));
-  const results = await infer({ criteria: scope.criteria, files: material, ci, context, paths: scope.paths,
+  const results = await infer({ criteria: scope.criteria, files: material, ci, context, paths: [...scope.paths, ...(scope.contextPaths ?? [])],
     head: binding.head, requirements: binding.requirements });
   if (!validFindings(results, scope, files, ci)) return null;
   const rejected = results.some(row => !row.pass);
