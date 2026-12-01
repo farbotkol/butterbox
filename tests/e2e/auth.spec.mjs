@@ -2281,6 +2281,7 @@ test("roster timetable supports slot creation, time correction, publication and 
 
     await page.getByRole("link", { name: "Close", exact: true }).click();
     await expect(page.locator(`#roster-shift-${createdShift.id}`)).toBeFocused();
+    expect(await page.evaluate(() => window.scrollY)).toBe(staleScrollPosition);
     const editLink = page.locator(`#roster-shift-${createdShift.id}`)
       .getByRole("link", { name: "Edit Jamie Timetable shift", exact: true });
     await page.evaluate(() => window.scrollTo(0, Math.min(160, document.documentElement.scrollHeight - window.innerHeight)));

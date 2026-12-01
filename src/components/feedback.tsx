@@ -65,10 +65,12 @@ export function FocusManagedDrawer({ labelledBy, closeDisabled = false, onClose,
 
   useEffect(() => {
     const returnFocus = document.activeElement;
+    const returnScrollY = window.scrollY;
     const restore = restoreFocusOnClose.current;
     drawer.current?.querySelector<HTMLElement>("[data-drawer-initial-focus]")?.focus();
     return () => {
       requestAnimationFrame(() => {
+        window.scrollTo(0, returnScrollY);
         if (restore) restore(returnFocus);
         else if (returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus();
       });
