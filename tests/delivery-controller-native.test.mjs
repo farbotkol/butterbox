@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueIssue, dependenciesComplete, checkState, checksRequired, independentReview,
-  blockingReview, freshWork, writerState, repairDecision, scopeConflict } from '../tools/delivery-controller/native-delivery.mjs';
+  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch } from '../tools/delivery-controller/native-delivery.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40);
 const repoUrl = 'https://api.github.com/repos/farbotkol/butterbox';
@@ -94,4 +94,37 @@ test('native repair waits for activity, counts actual runs and limits attempts a
   assert.equal(repairDecision({...args,comments:[request],runs:[native,run({id:2,created_at:'2026-12-02T02:01:00Z',updated_at:'2026-12-02T03:30:00Z'})]}),'waiting');
   assert.equal(repairDecision({...args,runs:Array.from({length:5},(_,id)=>({...native,id}))}),'exhausted');
   assert.equal(repairDecision({...args,now:Date.parse('2026-12-02T08:00:00Z')}),'exhausted');
+});
+
+test('actual roster diff does not block implemented navigation merely because of broad scope hints',()=>{
+  const roster=effectivePaths(['src/components','src/app/globals.css','src/app/roster'],
+    ['src/components/roster-quick-changes.tsx','src/app/roster/page.tsx','tests/e2e/auth.spec.mjs']);
+  const navigation=effectivePaths(['src/components/app-shell.tsx','src/app/globals.css'],
+    ['src/components/app-shell.tsx','src/app/globals.css','tests/e2e/auth.spec.mjs']);
+  assert.equal(scopeConflict(roster,navigation),false);
+  assert.equal(scopeConflict(roster,effectivePaths(['src/app/roster','src/components'],[])),true);
+  assert.equal(scopeConflict(roster,['src/components/roster-quick-changes.tsx']),true);
+});
+test('live comment-triggered native run blocks another writer and counts completed repair',()=>{
+  const comment=run({id:2,name:'Addressing comment on PR #385',status:'in_progress'});
+  assert.equal(writerState([run(),comment],branchPR),'active');
+  const now=Date.parse('2026-12-02T04:00:00Z'),limits={attempts:5,idle:3600000,window:21600000};
+  const request={user:{id:11307166},body:'@copilot repair',created_at:'2026-12-02T02:00:00Z'};
+  const completed={...comment,status:'completed',created_at:'2026-12-02T02:01:00Z',updated_at:'2026-12-02T02:15:00Z'};
+  assert.equal(repairDecision({runs:[run(),completed],comments:[request],now,limits,head}),'request');
+});
+test('native ready transition requires confirmed GraphQL response and exact head',async()=>{
+  const candidate={...branchPR,node_id:'PR_node',state:'open',draft:true};
+  const result={data:{markPullRequestReadyForReview:{pullRequest:{isDraft:false}}}};
+  await markReady(candidate,async id=>{assert.equal(id,'PR_node');return result;},async()=>({...candidate,draft:false}));
+  await assert.rejects(markReady(candidate,async()=>({errors:[{type:'FORBIDDEN'}]}),async()=>candidate),/FORBIDDEN/);
+  await assert.rejects(markReady(candidate,async()=>result,async()=>({...candidate,draft:false,head:{sha:other}})),/expected head/);
+});
+test('one failing operation does not block the other stream, but the overall run fails',async()=>{
+  const seen=[];
+  await assert.rejects(advanceBatch([{pr:{number:385}},{pr:{number:388}}],async({pr})=>{
+    seen.push(pr.number); if(pr.number===385) throw new Error('FORBIDDEN');return true;
+  }),/PR #385: FORBIDDEN/);
+  assert.deepEqual(seen,[385,388]);
+  assert.equal(await advanceBatch([{pr:{number:385}}],async()=>false),false);
 });
