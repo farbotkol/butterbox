@@ -2326,8 +2326,8 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
   const users = [];
   const contexts = [];
   const [businessId, venueId, fohId, bohId, alexId, samId, sourceId, overlapId, openId,
-    outsideBusinessId, outsideVenueId, outsideDepartmentId, outsideEmployeeId] =
-    Array.from({ length: 13 }, () => randomUUID());
+    publishedId, outsideBusinessId, outsideVenueId, outsideDepartmentId, outsideEmployeeId] =
+    Array.from({ length: 14 }, () => randomUUID());
   const roster = `/roster?business=${businessId}&venue=${venueId}&department=${fohId}&week=2032-03-29`;
   async function sourceShift() {
     const result = await admin.from("shifts").select("id, employee_id, role_title, starts_at, updated_at, is_published, requires_acknowledgement")
@@ -2383,6 +2383,9 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
         employee_id: null, role_title: "Open coverage",
         starts_at: "2032-04-03T09:00:00Z", ends_at: "2032-04-03T11:00:00Z",
         requires_acknowledgement: false },
+      { id: publishedId, business_id: businessId, venue_id: venueId, department_id: fohId,
+        employee_id: samId, role_title: "Published coverage",
+        starts_at: "2032-03-31T13:00:00Z", ends_at: "2032-03-31T15:00:00Z", is_published: true },
     ])).error).toBeNull();
     expect((await admin.from("employee_availability_exceptions").insert({
       business_id: businessId, venue_id: venueId, employee_id: samId,
@@ -2393,6 +2396,49 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     await signIn(page, `quick-browser-manager-${suffix}@example.test`, password);
     await page.goto(roster);
     await ensureRosterToolsOpen(page);
+    const sourceCard = page.locator(`#roster-shift-${sourceId}`);
+    const actionMenu = sourceCard.locator('details[aria-label^="Actions for"]');
+    await actionMenu.locator("summary").click();
+    await expect(actionMenu.getByRole("button", { name: "Move or assign", exact: true })).toBeVisible();
+    await expect(actionMenu.getByRole("button", { name: "Duplicate as draft", exact: true })).toBeVisible();
+    await expect(actionMenu.getByRole("link", { name: "Resize or edit draft", exact: true })).toBeVisible();
+    const publishedMenu = page.locator(`#roster-shift-${publishedId}`)
+      .locator('details[aria-label^="Actions for"]');
+    await publishedMenu.locator("summary").click();
+    await expect(publishedMenu.getByRole("button", { name: "Move or assign", exact: true })).toHaveCount(0);
+    await expect(publishedMenu.getByRole("button", { name: "Duplicate as draft", exact: true })).toBeVisible();
+    await expect(publishedMenu.getByRole("link", { name: "Resize or edit draft", exact: true })).toHaveCount(0);
+    await publishedMenu.getByRole("button", { name: "Duplicate as draft", exact: true }).click();
+    const publishedDuplicateProposal = page.getByRole("dialog", { name: "Quick shift change" });
+    await expect(publishedDuplicateProposal.getByLabel("Action")).toHaveValue("duplicate");
+    await publishedDuplicateProposal.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(publishedDuplicateProposal).toHaveCount(0);
+    await expect(page.locator(`#roster-shift-${publishedId}`)).toBeVisible();
+    await expect(page.locator(`#roster-shift-${publishedId}`).getByText("Published", { exact: true })).toBeVisible();
+    const unchangedSource = await sourceShift();
+    await actionMenu.getByRole("button", { name: "Move or assign", exact: true }).click();
+    const cancelledChange = page.getByRole("dialog", { name: "Quick shift change" });
+    await expect(cancelledChange).toBeVisible();
+    await cancelledChange.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(cancelledChange).toHaveCount(0);
+    expect(await sourceShift()).toEqual(unchangedSource);
+    await actionMenu.getByRole("button", { name: "Duplicate as draft", exact: true }).click();
+    await expect(cancelledChange).toBeVisible();
+    await cancelledChange.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(cancelledChange).toHaveCount(0);
+    const cancelledDuplicates = await admin.from("shifts").select("id")
+      .eq("business_id", businessId).eq("role_title", "Quick service");
+    expect(cancelledDuplicates.error).toBeNull();
+    expect(cancelledDuplicates.data).toHaveLength(1);
+    await actionMenu.getByRole("link", { name: "Resize or edit draft", exact: true }).click();
+    const resizeEditor = page.getByRole("form", { name: "Edit draft shift", exact: true });
+    await expect(resizeEditor).toBeVisible();
+    await expect(resizeEditor.getByLabel("Starts", { exact: true })).toBeVisible();
+    await expect(resizeEditor.getByLabel("Ends", { exact: true })).toBeVisible();
+    await resizeEditor.getByRole("link", { name: "Cancel", exact: true }).click();
+    await expect(resizeEditor).toHaveCount(0);
+    expect(await sourceShift()).toEqual(unchangedSource);
+
     const shortcuts = page.getByRole("checkbox", { name: "Enable roster shortcuts", exact: true });
     await expect(shortcuts).not.toBeChecked();
     await page.locator("#main-content").focus();
@@ -2561,6 +2607,21 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     await expect(receipt.getByRole("status")).toHaveText("Draft duplicate removed.");
 
     await page.setViewportSize({ width: 375, height: 812 });
+    const mobileSource = page.getByRole("region", { name: "Roster agenda", exact: true })
+      .locator("li").filter({ hasText: "Alex Quick" });
+    const mobileActions = mobileSource.locator('details[aria-label^="Actions for"]');
+    const unchangedMobileSource = await sourceShift();
+    await mobileActions.locator("summary").click();
+    await expect(mobileActions.getByRole("button", { name: "Move or assign", exact: true })).toBeVisible();
+    await expect(mobileActions.getByRole("button", { name: "Duplicate as draft", exact: true })).toBeVisible();
+    await expect(mobileActions.getByRole("link", { name: "Resize or edit draft", exact: true })).toBeVisible();
+    await mobileActions.getByRole("button", { name: "Move or assign", exact: true }).click();
+    const mobileChange = page.getByRole("dialog", { name: "Quick shift change" });
+    await expect(mobileChange.getByRole("heading", { name: "Quick shift change", exact: true })).toBeFocused();
+    await mobileChange.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(mobileChange).toHaveCount(0);
+    await expect(mobileActions.locator("summary")).toBeFocused();
+    expect(await sourceShift()).toEqual(unchangedMobileSource);
     await source.click();
     await expect(panel.getByRole("heading", { name: "Quick shift change" })).toBeFocused();
     expect((await panel.boundingBox()).width).toBeLessThanOrEqual(375);
@@ -2574,12 +2635,14 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     await signIn(worker, `quick-browser-worker-${suffix}@example.test`, password);
     await worker.goto(roster);
     await expect(worker.getByRole("button", { name: /Move or duplicate/ })).toHaveCount(0);
+    await expect(worker.locator('details[aria-label^="Actions for"]')).toHaveCount(0);
     const bohContext = await browser.newContext({ baseURL: appUrl });
     contexts.push(bohContext);
     const boh = await bohContext.newPage();
     await signIn(boh, `quick-browser-boh-${suffix}@example.test`, password);
     await boh.goto(roster);
     await expect(boh.getByRole("button", { name: /Move or duplicate Alex Quick/ })).toHaveCount(0);
+    await expect(boh.locator('details[aria-label^="Actions for Alex Quick"]')).toHaveCount(0);
     await boh.goto(`${roster}&q=Alex`);
     await expect(boh.getByText("No team members match this search.", { exact: true })).toBeVisible();
     await expect(boh.getByText("Alex Quick", { exact: true })).toHaveCount(0);

@@ -487,7 +487,7 @@ accounts are provisioned by the operator.
   week, department, selected day and search when they still apply to the saved
   shift. A version check detects changes made before the save check; it cannot
   prevent a simultaneous change between that check and the database update.
-- Use drag-and-drop or keyboard alternatives for supported **draft** shift moves and duplication, with preview and guarded undo. The quick-change drawer keeps keyboard focus inside; **Escape** and **Cancel** close it and return focus to the shift control that opened it. Published shifts and review snapshots have separate integrity controls.
+- Managers can use each shift's **Shift actions** disclosure in the roster or mobile agenda to **Move or assign**, **Duplicate as draft**, or, for drafts, **Resize or edit draft**. Move/assign and duplicate use a preview before applying and offer guarded undo; **Cancel** closes the preview without saving. Published shifts can only be duplicated as drafts. Resizing opens the existing draft editor, so its save is not part of quick-change undo. The quick-change drawer keeps keyboard focus inside; **Escape** and **Cancel** return focus to the control that opened it. Drag-and-drop remains available as an alternative for moving a shift.
 - Publish a roster explicitly; draft changes remain private until publication. Relevant staff receive in-app notices.
 - If roster approval is enabled, a distinct authorized reviewer can approve or reject a submitted roster snapshot. Rejection requires a reason, and approval rechecks current blockers.
 
@@ -575,13 +575,17 @@ trying again.
    each new shift for current eligibility and conflicts before publication.
    This is week copying, not a
    separate named-template library.
-4. For a quick change, activate the shift's **Move or duplicate** control with
-   keyboard/touch, or drag to a team member/day. Choose the action/destination
-   and **Preview change**. Inspect blockers/warnings, then **Apply move** or
-   **Create draft duplicate**. Published shifts can be duplicated as drafts,
-   not moved. **Undo last quick change** rechecks that undo is still safe.
-   If the result is uncertain, use **Retry same request** or reload and inspect;
-   do not repeatedly create new requests.
+4. Open a manager-controlled shift's **Shift actions** disclosure with
+   keyboard or touch. **Move or assign** opens the destination controls for a
+   day and team member (or an open shift); **Duplicate as draft** starts a
+   duplicate proposal. Choose the destination and **Preview change**. Inspect
+   blockers/warnings, then **Apply move** or **Create draft duplicate**.
+   Published shifts can be duplicated as drafts, not moved. **Cancel** makes no
+   change. **Undo last quick change** rechecks that the move or duplicate is
+   still safe. To change a draft's start or end time, choose **Resize or edit
+   draft** and save through the existing editor; this save is not included in
+   quick-change undo. If a quick-change result is uncertain, use **Retry same
+   request** or reload and inspect; do not repeatedly create new requests.
 5. Resolve overlap, eligibility and blocking availability issues. Owners can
    configure **Roster conflict rules** in **Venue settings** and select **Save
    changes**; warnings and blockers differ by policy. Warnings are not
