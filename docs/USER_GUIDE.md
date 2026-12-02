@@ -3,7 +3,7 @@
 **Audience:** Australian café and restaurant owners, venue managers, employees and payroll administrators.  
 **Status:** Living guide for functionality verified in the Main Roadmap branch; not a promise of production availability.  
 **Product:** Butterbox Systems — *Less admin. More good days.*
-**Guide version:** 1.16 — reviewed 2026-12-02 (role-specific responsive navigation; other sections retain their earlier review dates).
+**Guide version:** 1.17 — reviewed 2026-12-02 (shared roster views; other sections retain their earlier review dates).
 
 > This guide is a functional overview, not a substitute for award interpretation, payroll/legal advice or a final production user acceptance walkthrough. Screen names and availability may change as the product evolves. Some features depend on role, venue and department permissions.
 
@@ -614,11 +614,17 @@ trying again.
 **Roster planning week** for each venue; the default is Monday. Changes take
 effect after the current planning week, and a transition may be shorter than
 seven days. Once a transition starts, wait until its scheduled date before
-changing it again. **Open venue planning view** shows permitted shifts in a
-read-only view. Editing, publication, timesheets and payroll retain their
-existing Monday-based operational weeks. The broader organisation-settings
-story remains incomplete because notification settings and delivery are not
-yet accepted.
+changing it again. In **Rostering**, use **Week**, **Day** and **Planning** to
+change the view without leaving the roster workspace. **Planning** keeps the
+venue, operational week, selected day and active department, collapsed-group
+and team-member search filters; choose **Week** or **Day** to return with that
+context. **Planning** shows shifts permitted for the current account and is
+read-only: it does not add editing or publication permission. Set **Date in
+planning period** and choose **Show planning period** to inspect another
+period. Editing, publication, timesheets and payroll retain their existing
+Monday-based operational weeks. The broader organisation-settings story
+remains incomplete because notification settings and delivery are not yet
+accepted.
 
 ### Open shifts and swaps
 
@@ -1328,6 +1334,7 @@ not every sentence or all app screens; human review remains necessary.
 | 1.14 | 2026-11-05 | Issue #18 CI repair | Discussion labels retain visible action text and shift context; source-contract verification only, browser rerun pending CI |
 | 1.15 | 2026-11-16 | Issue #273 | Gated demo-data setup and owner loader guidance; hosted isolation and live activation remain unverified |
 | 1.16 | 2026-12-02 | Issue #353 | Role-specific responsive navigation and business/venue context; unit, lint and TypeScript checks pass, synthetic browser verification pending |
+| 1.17 | 2026-12-02 | Issue #350 | Shared Week, Day and read-only Planning roster views; browser/server-state verification pending the network-dependent build |
 
 No actual UI screenshots or optional AI help are available through this viewer.
 Do not present concept artwork as UI evidence or planned AI assistance as a
