@@ -2385,7 +2385,8 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
         is_published: false, requires_acknowledgement: false },
       { id: publishedId, business_id: businessId, venue_id: venueId, department_id: fohId,
         employee_id: samId, role_title: "Published coverage",
-        starts_at: "2032-03-31T13:00:00Z", ends_at: "2032-03-31T15:00:00Z", is_published: true },
+        starts_at: "2032-03-31T13:00:00Z", ends_at: "2032-03-31T15:00:00Z",
+        is_published: true, requires_acknowledgement: false },
     ])).error).toBeNull();
     expect((await admin.from("employee_availability_exceptions").insert({
       business_id: businessId, venue_id: venueId, employee_id: samId,
