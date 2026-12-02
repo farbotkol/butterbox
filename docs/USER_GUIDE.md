@@ -1247,8 +1247,9 @@ as HTML; it is not a separate hand-maintained copy.
    An empty search lists available tasks; no matches are reported explicitly.
    Searches are limited to 160 characters.
 2. Open a task, use its internal links, or choose **All help topics**.
-   Search and links retain the selected business. On phones, open **Menu** in
-   **Main navigation** to move between pages; native form controls and visible keyboard focus remain available.
+   Search and links retain the selected business. On phones, use the
+   role-specific bottom navigation; **More** or **Me** opens the remaining permitted
+   destinations. Native form controls and visible keyboard focus remain available.
 3. Available tasks follow the current server-verified membership. Employees
    do not receive owner administration/payroll-preparation articles;
    department managers do not receive owner-only audit/report tasks. Describing
@@ -1321,6 +1322,7 @@ not every sentence or all app screens; human review remains necessary.
 | 1.13 | 2026-11-04 | BB-PAY-007 product discovery | QuickBooks AU EH Work, accounting TimeActivity and US QuickBooks Time CSV distinction; no adapter or payroll delivery |
 | 1.14 | 2026-11-05 | Issue #18 CI repair | Discussion labels retain visible action text and shift context; source-contract verification only, browser rerun pending CI |
 | 1.15 | 2026-11-16 | Issue #273 | Gated demo-data setup and owner loader guidance; hosted isolation and live activation remain unverified |
+| 1.16 | 2026-12-02 | Issue #353 | Role-specific responsive navigation and business/venue context; unit, lint and TypeScript checks pass, synthetic browser verification pending |
 
 No actual UI screenshots or optional AI help are available through this viewer.
 Do not present concept artwork as UI evidence or planned AI assistance as a
