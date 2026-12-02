@@ -244,7 +244,7 @@ export function reviewThreadDecision(thread, reviews, pr) {
     body.split(link).length === 2;
   if (thread.isOutdated && original.originalCommit.oid !== pr.head.sha &&
       explicitlyResolved && /^<!-- ccr-overview-v2 -->[^\S\n]*\n\s*### 🟢 Approval recommended[^\S\n]*\n/.test(body) &&
-      body.includes('There are no active review issues') &&
+      /(?:^|\n)(?:There are no active review issues|No active review issues were identified)\b/.test(body) &&
       !blockingReview(reviews)) return 'verified';
   // A fresh finding still merits the ordinary coding repair. Old findings that
   // a reviewer merely lists as open are not proof of either a defect or a fix.
@@ -293,22 +293,65 @@ async function reconciliationSnapshot(pr) {
       independentReview(reviews,pr) && !blockingReview(reviews) && meta.reviewDecision !== 'CHANGES_REQUESTED' };
 }
 
-// A bounded re-review request (not an @copilot coding instruction). The marker
-// is written by the existing workflow identity, before the request, to prevent
-// ambiguous API responses from causing repeated requests on the same head.
+// Verification reservations are independent of coding repair requests. Count
+// the legacy #391 marker as the first attempt, including on already stalled PRs.
+const verificationActor = 41898282;
+export function verificationDecision({comments,head,now,pending=false}) {
+  const marker = '<!-- butterbox-review-verification:' + head + ' -->';
+  const escalation = '<!-- butterbox-review-verification-exhausted:' + head + ' -->';
+  const own = comments.filter(c => c.user?.id === verificationActor);
+  const attempts = own.filter(c => c.body?.startsWith(marker+'\n'));
+  if (pending) return {state:'pending',attempts:attempts.length};
+  const times = attempts.map(c=>Date.parse(c.created_at));
+  if (!Number.isFinite(now) || times.some(t=>!Number.isFinite(t)||t>now))
+    return {state:'uncertain',attempts:attempts.length};
+  if (times.length && now-Math.max(...times)<15*60000)
+    return {state:'pending',attempts:attempts.length};
+  if (attempts.length>=3) return {
+    state:own.some(c=>c.body?.startsWith(escalation+'\n'))?'escalated':'exhausted',
+    attempts:attempts.length
+  };
+  return {state:'request',attempts:attempts.length};
+}
+
 async function requestThreadVerification(pr, ids) {
   const marker = '<!-- butterbox-review-verification:' + pr.head.sha + ' -->';
   const comments = await paged('/issues/' + pr.number + '/comments');
-  if (comments.some(c => c.user?.id === 41898282 && c.body?.startsWith(marker))) {
-    console.log('REVIEW_THREAD_VERIFICATION_REQUIRED PR #' + pr.number + ' head ' + pr.head.sha + ' manual verification needed if re-review provides no explicit evidence');
-    return false;
-  }
   const fresh = await verifyFresh(pr);
   if (fresh.base.sha !== pr.base.sha) return false;
-  if (fresh.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]')) return false;
-  const saved = await gh('/issues/' + pr.number + '/comments','POST',{body:marker+'\nIndependent re-review requested: verify each outstanding automated review finding on this head and explicitly identify resolved findings. Threads: '+ids.join(', ')});
-  if (saved?.user?.id !== 41898282 || !saved.body?.startsWith(marker)) throw new Error('Review verification reservation not confirmed');
-  await verifyFresh(pr);
+  const pending = fresh.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]');
+  const decision = verificationDecision({comments,head:pr.head.sha,now:Date.now(),pending});
+  console.log('REVIEW_THREAD_VERIFICATION_'+decision.state.toUpperCase()+' PR #'+pr.number+' head '+pr.head.sha+' attempts '+decision.attempts);
+  if (decision.state !== 'request' && decision.state !== 'exhausted') return false;
+  // Re-evaluate individual threads and all existing gates immediately before
+  // reserving a review or escalating; never act on a stale set of findings.
+  const snapshot = await reconciliationSnapshot(pr);
+  if (!snapshot.eligible) return false;
+  const outstanding = snapshot.threads.filter(t=>reviewThreadDecision(t,snapshot.reviews,pr)==='uncertain');
+  if (!outstanding.length || outstanding.some(t=>!ids.includes(t.id))) return false;
+  const links = outstanding.map(t=>{
+    const url=t.comments?.nodes?.[0]?.url;
+    const prefix='https://github.com/'+repo+'/pull/'+pr.number+'#discussion_r';
+    return url?.startsWith(prefix) && /^\d+$/.test(url.slice(prefix.length)) ? url : t.id;
+  });
+  const current = await verifyFresh(pr);
+  if (current.base.sha !== pr.base.sha ||
+      current.requested_reviewers?.some(r=>r.id===reviewer||r.login==='copilot-pull-request-reviewer[bot]')) return false;
+  if (decision.state === 'exhausted') {
+    const body='<!-- butterbox-review-verification-exhausted:'+pr.head.sha+' -->\n@farbotkol Three independent verification requests have been reserved for this commit without sufficient individual review evidence. Please verify these outstanding findings before resolving them. Protected merge remains blocked; unrelated eligible work may continue.\n'+links.join('\n');
+    const saved=await gh('/issues/'+pr.number+'/comments','POST',{body});
+    if(saved?.user?.id!==verificationActor||saved.body!==body) throw new Error('Review verification escalation not confirmed');
+    console.log('REVIEW_THREAD_VERIFICATION_ESCALATED PR #'+pr.number+' head '+pr.head.sha);
+    return false; // Escalation is not product progress; allow other dispatch.
+  }
+  // Reserve before the API call: ambiguous failures consume a bounded slot,
+  // rather than repeatedly dispatching an unconfirmed request.
+  const body=marker+'\nIndependent re-review request '+(decision.attempts+1)+'/3: verify each outstanding automated finding on this exact head and explicitly identify individually resolved findings. Do not treat general approval as sufficient.\n'+links.join('\n');
+  const saved=await gh('/issues/'+pr.number+'/comments','POST',{body});
+  if(saved?.user?.id!==verificationActor||saved.body!==body) throw new Error('Review verification reservation not confirmed');
+  const reserved=await verifyFresh(pr);
+  if(reserved.base.sha!==pr.base.sha) return false;
+  if(reserved.requested_reviewers?.some(r=>r.id===reviewer||r.login==='copilot-pull-request-reviewer[bot]')) return false;
   await gh('/pulls/'+pr.number+'/requested_reviewers','POST',{reviewers:['copilot-pull-request-reviewer[bot]']},auth.user);
   return true;
 }
