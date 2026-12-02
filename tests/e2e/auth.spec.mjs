@@ -124,7 +124,7 @@ async function ensureRosterRuleGuidanceOpen(page) {
 async function openMainNavigation(page) {
   const navigation = page.getByRole("navigation", { name: "Main navigation" });
   await expect(navigation).toBeVisible();
-  const toggle = navigation.getByRole("button", { name: "Menu", exact: true });
+  const toggle = navigation.getByRole("button", { name: /^(Menu|More|Me)$/ });
   if (!await toggle.isVisible()) return;
   // A tap before hydration is ignored, so retry until React has attached the handler.
   await expect(async () => {
@@ -12339,11 +12339,11 @@ test("showcase polish: branded role navigation and overflow-free owner, manager 
       const navigation = page.getByRole("navigation", { name: "Main navigation" });
       await expect(navigation).toBeVisible();
       await expect(page.getByRole("img", { name: "Butterbox" })).toBeVisible();
-      const menu = navigation.getByRole("button", { name: "Menu", exact: true });
+      const menu = navigation.getByRole("button", { name: journey.key === "worker" ? "Me" : "More", exact: true });
       const label = `${journey.key} ${journey.viewport.width}px`;
       if (journey.viewport.width < 768) {
         await expect(menu).toHaveAttribute("aria-expanded", "false");
-        await expect(navigation.getByRole("link")).toHaveCount(0);
+        await expect(navigation.getByRole("link", { name: "My schedule", exact: true })).toBeHidden();
         await openMainNavigation(page);
         await expect(navigation.getByRole("link", { name: "My schedule", exact: true })).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${label} open menu`)
@@ -12366,7 +12366,7 @@ test("showcase polish: branded role navigation and overflow-free owner, manager 
         await expect(page.getByRole("main")).toBeVisible();
         await expect(page.getByRole("img", { name: "Butterbox" })).toBeVisible();
         const route = new URL(path, appUrl).pathname;
-        expect(await navigation.locator('a[aria-current="page"]').count(), `${label} ${path} current page`)
+        expect(await navigation.locator('a[aria-current="page"]:visible').count(), `${label} ${path} current page`)
           .toBeLessThanOrEqual(1);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         if (overflow > 0) findings.push(`${label} ${path}: page scrolls horizontally by ${overflow}px`);
@@ -13102,6 +13102,21 @@ test("multi-business members switch explicitly with per-tab isolation, revocatio
     await expect(page.getByRole("link", { name: "People" }))
       .toHaveAttribute("href", `/people?business=${businessId}&venue=${venueId}`);
 
+    await page.goto(`/?business=${businessId}&venue=${venueId}`);
+    await page.getByRole("link", { name: "Switch business" }).click();
+    await expect(page).toHaveURL(/\/choose-business$/);
+    await page.getByRole("button", { name: "Open Second private business" }).click();
+    await expect(page).toHaveURL(new RegExp(`/\\?business=${otherBusiness}$`));
+    await expect(page.locator("aside").getByText("Second private business", { exact: true })).toBeVisible();
+    await expect(page.locator("aside").getByText("First", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "People" }))
+      .toHaveAttribute("href", `/people?business=${otherBusiness}&venue=${otherVenue}`);
+    await page.getByRole("link", { name: "Switch business" }).click();
+    await page.getByRole("button", { name: "Open First private business" }).click();
+    await expect(page).toHaveURL(new RegExp(`/\\?business=${businessId}$`));
+    await expect(page.locator("aside").getByText("First private business", { exact: true })).toBeVisible();
+    await expect(page.locator("aside").getByText("Second", { exact: true })).toHaveCount(0);
+
     const secondTab = await page.context().newPage();
     secondTab.setDefaultTimeout(20_000);
     await secondTab.goto("/choose-business");
@@ -13524,13 +13539,44 @@ test("navigation UX: role visibility and direct-route authorization", async ({ b
         await rolePage.goto(`/?business=${businessId}&venue=${venueId}`);
         await openMainNavigation(rolePage);
         const nav = rolePage.getByRole("navigation", { name: "Main navigation" });
-        await expect(nav.getByRole("group")).toHaveCount(groups.length);
+        await expect(nav.locator('[role="group"][aria-labelledby]')).toHaveCount(groups.length);
         for (const [index, [name, items]] of groups.entries()) {
-          const group = nav.getByRole("group").nth(index);
+          const group = nav.locator('[role="group"][aria-labelledby]').nth(index);
           await expect(group).toHaveAccessibleName(name);
           await expect(group.getByRole("link")).toHaveText(items);
         }
         await expect(nav.getByRole("link", { name: "Help", exact: true })).toHaveCount(1);
+        const mobileTabs = nav.getByRole("group", { name: "Mobile destinations" });
+        if (role === "foh") {
+          await expect(mobileTabs.getByRole("link")).toHaveText(["Today", "Roster", "Time"]);
+          await expect(mobileTabs.getByRole("button", { name: "More" })).toBeVisible();
+        }
+        if (role === "employee") {
+          await expect(mobileTabs.getByRole("link")).toHaveText(["Today", "Clock", "Schedule", "Inbox"]);
+          const me = mobileTabs.getByRole("button", { name: "Me" });
+          await expect(me).toHaveAttribute("aria-expanded", "true");
+          await nav.getByRole("link", { name: "Help", exact: true }).focus();
+          await rolePage.keyboard.press("Tab");
+          await expect(rolePage.getByRole("button", { name: "Sign out" })).toBeFocused();
+          await expect(me).toHaveAttribute("aria-expanded", "false");
+          await openMainNavigation(rolePage);
+          await me.click();
+          await expect(mobileTabs.getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
+          for (const [label, pathname] of [
+            ["Clock", "/attendance"], ["Schedule", "/my-schedule"], ["Inbox", "/notifications"],
+          ]) {
+            const tab = mobileTabs.getByRole("link", { name: label, exact: true });
+            const href = new URL(await tab.getAttribute("href"), appUrl);
+            expect(href.pathname).toBe(pathname);
+            expect(href.searchParams.get("venue")).toBe(venueId);
+            await tab.click();
+            await expect(rolePage).toHaveURL((url) => url.pathname === pathname &&
+              url.searchParams.get("venue") === venueId);
+            await expect(tab).toHaveAttribute("aria-current", "page");
+          }
+          await rolePage.goto(`/?business=${businessId}&venue=${venueId}`);
+          await expect(mobileTabs.getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
+        }
         const demoDataLink = nav.getByRole("link", { name: "Demo Data", exact: true });
         if (role === "owner") {
           await expect(demoDataLink).toHaveAttribute("href", `/settings/demo-data?venue=${venueId}`);
@@ -13598,7 +13644,7 @@ test("navigation UX: every owner destination, context and browser history", asyn
       }
       await expect(page.locator("aside").first().getByText("Second venue", { exact: true })).toBeVisible();
       await expect(nav.getByRole("link", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
-      await expect(nav.locator('a[aria-current="page"]')).toHaveCount(1);
+      await expect(nav.locator('a[aria-current="page"]:visible')).toHaveCount(1);
       for (const link of await page.locator('main a[href^="/help?"]').all()) {
         const href = await link.getAttribute("href");
         expect(new URL(href, appUrl).searchParams.get("contextVenue"), `${label} contextual help`).toBe(secondVenue);
@@ -13609,7 +13655,7 @@ test("navigation UX: every owner destination, context and browser history", asyn
     await page.goto(`/attendance/kiosks?business=${businessId}&venue=${secondVenue}`);
     await expect(nav.getByRole("link", { name: "Clock kiosks" })).toHaveAttribute("aria-current", "page");
     await page.reload();
-    await expect(nav.locator('a[aria-current="page"]')).toHaveCount(1);
+    await expect(nav.locator('a[aria-current="page"]:visible')).toHaveCount(1);
     await nav.getByRole("link", { name: "Clock in / out" }).click();
     await expect(nav.getByRole("link", { name: "Clock in / out" })).toHaveAttribute("aria-current", "page");
     await page.goBack();
@@ -13680,7 +13726,7 @@ test("navigation UX: business-wide views retain venue context without narrowing 
   });
 });
 
-for (const width of [375, 390, 768, 1024, 1440]) {
+for (const width of [320, 375, 390, 768, 1024, 1440]) {
   test(`navigation UX: responsive keyboard and accessibility at ${width}px`, async ({ page }) => {
     test.setTimeout(180_000);
     const screenshotDir = process.env.BUTTERBOX_UXFIX_005_SCREENSHOTS;
@@ -13691,28 +13737,45 @@ for (const width of [375, 390, 768, 1024, 1440]) {
       await page.goto(`/?business=${businessId}&venue=${venueId}`);
       await openMainNavigation(page);
       const nav = page.getByRole("navigation", { name: "Main navigation" });
-      const menu = nav.getByRole("button", { name: "Menu", exact: true });
-      await expect(nav.getByRole("group")).toHaveCount(4);
+      const menu = nav.getByRole("button", { name: "More", exact: true });
+      const mobileTabs = nav.getByRole("group", { name: "Mobile destinations" });
+      await expect(nav.locator('[role="group"][aria-labelledby]')).toHaveCount(4);
       await expect(nav.getByRole("link", { name: "Demo Data", exact: true }))
         .toHaveAttribute("href", `/settings/demo-data?venue=${venueId}`);
-      const sizes = await nav.locator("a").evaluateAll((anchors) =>
+      const sizes = await nav.locator("a:visible").evaluateAll((anchors) =>
         anchors.map((anchor) => ({ label: anchor.textContent.trim(), height: anchor.getBoundingClientRect().height })));
       for (const size of sizes) expect(size.height, `${width}px ${size.label} target height`).toBeGreaterThanOrEqual(44);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       if (width < 768) {
+        await expect(mobileTabs.getByRole("link")).toHaveText(["Today", "Roster", "Time"]);
+        await expect(mobileTabs.getByRole("button", { name: "More" })).toHaveAttribute("aria-expanded", "true");
         await menu.focus();
         await page.keyboard.press("Tab");
         await expect(nav.getByRole("link", { name: "Dashboard", exact: true })).toBeFocused();
         await page.keyboard.press("Shift+Tab");
         await expect(menu).toBeFocused();
+        await expect(menu).toHaveAttribute("aria-expanded", "true");
         await nav.getByRole("link", { name: "Help", exact: true }).focus();
         await expect(nav.getByRole("link", { name: "Help", exact: true })).toBeFocused();
         await page.keyboard.press("Escape");
         await expect(menu).toHaveAttribute("aria-expanded", "false");
         await expect(menu).toBeFocused();
         await openMainNavigation(page);
+        await nav.getByRole("link", { name: "Help", exact: true }).focus();
+        await page.keyboard.press("Tab");
+        await expect(page.getByRole("button", { name: "Sign out" })).toBeFocused();
+        await expect(menu).toHaveAttribute("aria-expanded", "false");
+        await openMainNavigation(page);
+        await mobileTabs.getByRole("link", { name: "Today" }).focus();
+        await page.keyboard.press("Shift+Tab");
+        await expect(page.getByRole("link", { name: "Butterbox home" })).toBeFocused();
+        await expect(menu).toHaveAttribute("aria-expanded", "false");
+        await openMainNavigation(page);
       } else {
         await expect(menu).toBeHidden();
+        await expect(mobileTabs).toBeHidden();
+        const sidebarWidth = await page.locator("aside").evaluate((aside) => getComputedStyle(aside).width);
+        expect(sidebarWidth).toBe(width < 1024 ? "76px" : "246px");
         await nav.getByRole("link", { name: "Dashboard", exact: true }).focus();
         await page.keyboard.press("Tab");
         await expect(nav.getByRole("link", { name: "My schedule", exact: true })).toBeFocused();

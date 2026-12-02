@@ -1,7 +1,8 @@
 export type NavigationIcon =
   | "dashboard" | "schedule" | "clock" | "availability" | "notifications" | "roster" | "people"
   | "announcements" | "timesheets" | "work-time" | "exceptions" | "kiosks" | "departments"
-  | "venue-settings" | "demo-data" | "payroll" | "hours" | "permissions" | "audit" | "help";
+  | "venue-settings" | "demo-data" | "payroll" | "hours" | "permissions" | "audit" | "help"
+  | "more" | "me";
 
 export type NavigationItem = {
   href: string;
@@ -15,6 +16,13 @@ export type NavigationGroup = {
   id: string;
   label: string;
   items: readonly NavigationItem[];
+};
+
+export type MobileNavigationTab = {
+  id: string;
+  label: string;
+  icon: NavigationIcon;
+  item?: NavigationItem;
 };
 
 const managers = ["owner", "admin", "general_manager", "foh_manager", "boh_manager", "department_manager"];
@@ -62,6 +70,33 @@ const groups: readonly NavigationGroup[] = [
 export const helpNavigation: NavigationItem = {
   href: "/help", label: "Help", icon: "help", context: "business",
 };
+
+export function mobileNavigation(role: string): MobileNavigationTab[] {
+  const items = [...navigationGroups(role).flatMap((group) => group.items), helpNavigation];
+  const link = (href: string, label: string, icon: NavigationIcon): MobileNavigationTab => {
+    const item = items.find((candidate) => candidate.href === href);
+    if (!item) throw new Error(`Missing mobile navigation destination: ${href}`);
+    return { id: href, label, icon, item };
+  };
+  const manager = managers.includes(role);
+  const destinations = manager
+    ? [
+      link("/", "Today", "dashboard"),
+      link("/roster", "Roster", "roster"),
+      link("/timesheets", "Time", "timesheets"),
+    ]
+    : [
+      link("/", "Today", "dashboard"),
+      link("/attendance", "Clock", "clock"),
+      link("/my-schedule", "Schedule", "schedule"),
+      link("/notifications", "Inbox", "notifications"),
+    ];
+  return [...destinations, {
+    id: manager ? "more" : "me",
+    label: manager ? "More" : "Me",
+    icon: manager ? "more" : "me",
+  }];
+}
 
 export function navigationGroups(role: string): NavigationGroup[] {
   return groups.map((group) => ({
