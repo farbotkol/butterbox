@@ -68,19 +68,20 @@ export function writerState(runs, pr) {
     (r.actor?.id === coder || r.actor?.login === 'Copilot') &&
     (r.name === 'Running Copilot cloud agent' || r.name === 'Agent Merge on PR #' + pr.number));
   if (writers.some(r => r.status !== 'completed')) return 'active';
-  return writers.some(r => r.conclusion === 'success') ? 'stopped' : 'unknown';
+  return writers.length && writers.every(r => r.status === 'completed') ? 'stopped' : 'unknown';
 }
 
 export function repairDecision({runs, comments, now, limits, head}) {
+  if (runs.some(r=>r.status!=='completed')) return 'waiting';
   const completed = runs.filter(r => r.status === 'completed' && r.name?.startsWith('Agent Merge on PR #'));
   const requests = comments.filter(c => c.user?.id === owner &&
-    /^<!-- butterbox-recovery:(?:ci|review|resume):[a-f0-9]{40}:\d+ -->/.test(c.body ?? ''));
+    (/^<!-- butterbox-recovery:(?:ci|review|resume):[a-f0-9]{40}:\d+ -->/.test(c.body ?? '') || /^@copilot\b/i.test(c.body ?? '')));
   const first = Math.min(...[...completed,...requests].map(r => Date.parse(r.created_at)).filter(Number.isFinite));
-  const last = Math.max(...[...completed,...requests].map(r => Date.parse(r.updated_at ?? r.created_at)).filter(Number.isFinite));
+  const last = Math.max(...[...completed,...requests,...runs.filter(r=>requests.some(c=>Date.parse(r.created_at)>=Date.parse(c.created_at)-1000))].map(r => Date.parse(r.updated_at ?? r.created_at)).filter(Number.isFinite));
   if (requests.length) {
     const requestAt = Math.max(...requests.map(r=>Date.parse(r.created_at)));
     if (!runs.some(r=>r.name === 'Running Copilot cloud agent' && Date.parse(r.created_at) >= requestAt - 1000))
-      return 'unconfirmed';
+      return now-requestAt >= limits.idle ? 'unconfirmed' : 'waiting';
   }
   const followups = runs.filter(r => r.name === 'Running Copilot cloud agent' &&
     requests.some(c=>Date.parse(r.created_at) >= Date.parse(c.created_at)-1000));
@@ -118,6 +119,7 @@ async function followup(pr,issue,runs,kind,diagnostic) {
   const limits=nativeLimits(process.env);
   const comments=await paged('/issues/'+pr.number+'/comments');
   const decision=repairDecision({runs,comments,now:Date.now(),limits,head:pr.head.sha});
+  if(decision==='unconfirmed') throw new Error('Native followup did not produce an observable session; retain PR');
   if(decision!=='request') {
     console.log('NATIVE_RECOVERY_'+decision.toUpperCase()+' PR #'+pr.number);
     return false;
@@ -241,11 +243,12 @@ async function advance(pr, issue) {
     const native=runs.filter(r=>r.name==='Agent Merge on PR #'+pr.number);
     const comments=await paged('/issues/'+pr.number+'/comments');
     const decision=repairDecision({runs,comments,now:Date.now(),limits:nativeLimits(process.env),head});
+    if(decision==='unconfirmed') throw new Error('Native followup did not produce an observable session; retain PR');
     if(decision!=='request') {
       console.log('NATIVE_RECOVERY_'+decision.toUpperCase()+' PR #'+pr.number);
       return false;
     }
-    if(!native.length && !comments.some(c=>c.user?.id===owner && c.body?.includes('butterbox-recovery:'))) {
+    if(!native.length && !comments.some(c=>c.user?.id===owner && (c.body?.includes('butterbox-recovery:') || /^@copilot\b/i.test(c.body ?? '')))) {
       await verifyFresh(pr);
       await agentMerge(pr);
       return true;
@@ -259,6 +262,7 @@ async function advance(pr, issue) {
   const relation = await gh('/compare/' + pr.base.sha + '...' + head);
   if (!Number.isSafeInteger(relation.behind_by)) throw new Error('Missing base comparison');
   if (relation.behind_by > 0) {
+    await verifyFresh(pr);
     await gh(path + '/update-branch', 'PUT', { expected_head_sha: head }, auth.user);
     console.log('PR #' + pr.number + ' updated against Development; retest new head');
     return false;
@@ -270,20 +274,13 @@ async function advance(pr, issue) {
     throw new Error('PR must close exactly its authorized issue');
   if (!independentReview(reviews, pr)) {
     if (!pr.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]'))
-      cli(['pr', 'edit', String(pr.number), '--add-reviewer', '@copilot']);
+      { await verifyFresh(pr); cli(['pr', 'edit', String(pr.number), '--add-reviewer', '@copilot']); }
     console.log('PR #' + pr.number + ' waiting for native code review on ' + head);
     return false;
   }
   if (blockingReview(reviews) || meta.reviewDecision === 'CHANGES_REQUESTED' || meta.reviewThreads.nodes.some(t => !t.isResolved)) {
-    // One native follow-up per head, not another custom repair state machine.
-    const marker = '<!-- butterbox-native-review-fix:' + head + ' -->';
-    const commentToken = process.env.BUTTERBOX_NATIVE_COMMENT_TOKEN;
-    if (commentToken && !(await paged('/issues/' + pr.number + '/comments')).some(c => c.user?.id === owner && c.body?.includes(marker))) {
-      await gh('/issues/' + pr.number + '/comments', 'POST', { body: marker +
-        '\n@copilot Address actionable blocking review findings on this PR. Preserve the authorized scope, tenant isolation and tests. Do not dismiss reviews or resolve unaddressed findings. Report any unresolved blocker.' }, commentToken);
-    }
-    console.log('PR #' + pr.number + ' has unresolved review findings; keep open and continue other eligible work');
-    return false;
+    return followup(pr,issue,runs,'review','Address actionable blocking review findings. Do not dismiss reviews or resolve unaddressed findings. Report unresolved blockers.');
+
   }
   const agentPath='/agents/repos/'+repo+'/pulls/'+pr.number+'/agent-merge';
   if(await request(agentPath,{token:auth.user,missing:true})!==null) {
@@ -325,7 +322,7 @@ export async function main() {
       const refs = (await pullMeta(pr)).closingIssuesReferences.nodes;
       for (const ref of refs.filter(r => r.repository.nameWithOwner === repo))
         linked.set(ref.number, [...(linked.get(ref.number) ?? []), { ...pr, closingRefCount: refs.length }]);
-    } catch (error) { console.log('PR #' + row.number + ': ' + error.message); }
+    } catch (error) { throw new Error('Cannot establish complete PR linkage: #' + row.number + ': ' + error.message); }
   }
   const ordered=[...issues].sort((a,b)=>queuePriority(a).minor-queuePriority(b).minor||a.number-b.number);
   const outstanding=ordered.filter(i=>copilotAssigned(i)||linked.has(i.number));
