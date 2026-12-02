@@ -46,6 +46,7 @@ jobs:
       issues: write
       pull-requests: write
       checks: read
+      actions: read
       statuses: read
     steps:
       - uses: actions/checkout@v4
@@ -57,4 +58,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           BUTTERBOX_NATIVE_COMMENT_TOKEN: ${{ secrets.BUTTERBOX_NATIVE_COMMENT_TOKEN }}
           COPILOT_AGENT_USER_TOKEN: ${{ secrets.COPILOT_AGENT_USER_TOKEN }}
+          BUTTERBOX_NATIVE_REPAIR_MAX_ATTEMPTS: ${{ vars.BUTTERBOX_NATIVE_REPAIR_MAX_ATTEMPTS }}
+          BUTTERBOX_NATIVE_REPAIR_IDLE_MINUTES: ${{ vars.BUTTERBOX_NATIVE_REPAIR_IDLE_MINUTES }}
+          BUTTERBOX_NATIVE_REPAIR_MAX_MINUTES: ${{ vars.BUTTERBOX_NATIVE_REPAIR_MAX_MINUTES }}
         run: node tools/delivery-controller/native-delivery.mjs
