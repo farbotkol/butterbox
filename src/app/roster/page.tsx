@@ -941,30 +941,33 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
         </div>
       </div>
 
-      <form action="/roster" aria-label="Choose schedule view" className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-line bg-white p-2">
-       <input type="hidden" name="business" value={workspace.business.id} />
-       <input type="hidden" name="venue" value={workspace.venue.id} />
-       <input type="hidden" name="week" value={week} />
-       {filterDepartment && <input type="hidden" name="department" value={filterDepartment} />}
-       {search && <input type="hidden" name="q" value={search} />}
-       <CollapsedFields departments={collapsed} />
-       <div className="min-w-0 flex-1 text-sm font-medium">
-         <label htmlFor="roster-day-view">Schedule view</label>
-         <select id="roster-day-view" name="day" defaultValue={selectedDay ?? "week"}
-           className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-line bg-white px-3">
-           <option value="week">Full week</option>
-           {days.map((date) => <option key={date} value={date}>{formatDay(date)}</option>)}
-         </select>
-       </div>
-       <button type="submit" className="min-h-11 rounded-lg border border-line bg-white px-4 py-2 text-sm font-semibold">
-         Show schedule
-       </button>
-      </form>
+      <div className="mt-2 flex flex-wrap items-end gap-2">
+        <form action="/roster" aria-label="Choose schedule view"
+          className="flex min-w-0 flex-1 flex-wrap items-end gap-2 rounded-lg border border-line bg-white p-2">
+         <input type="hidden" name="business" value={workspace.business.id} />
+         <input type="hidden" name="venue" value={workspace.venue.id} />
+         <input type="hidden" name="week" value={week} />
+         {filterDepartment && <input type="hidden" name="department" value={filterDepartment} />}
+         {search && <input type="hidden" name="q" value={search} />}
+         <CollapsedFields departments={collapsed} />
+         <div className="min-w-0 flex-1 text-sm font-medium">
+           <label htmlFor="roster-day-view">Schedule view</label>
+           <select id="roster-day-view" name="day" defaultValue={selectedDay ?? "week"}
+             className="mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-line bg-white px-3">
+             <option value="week">Full week</option>
+             {days.map((date) => <option key={date} value={date}>{formatDay(date)}</option>)}
+           </select>
+         </div>
+         <button type="submit" className="min-h-11 rounded-lg border border-line bg-white px-4 py-2 text-sm font-semibold">
+           Show schedule
+         </button>
+        </form>
 
-      <RosterLensNavigation active={selectedDay ? "day" : "week"} week={week}
-        venue={workspace.venue.id} business={workspace.business.id}
-        department={filterDepartment} collapsed={collapsed} query={search ?? ""}
-        day={selectedDay} planningDate={selectedDay ?? week} />
+        <RosterLensNavigation active={selectedDay ? "day" : "week"} week={week}
+          venue={workspace.venue.id} business={workspace.business.id}
+          department={filterDepartment} collapsed={collapsed} query={search ?? ""}
+          day={selectedDay} planningDate={selectedDay ?? week} />
+      </div>
 
       <details id="roster-tools" open={Boolean(params.q !== undefined || search || params.error || params.saved || params.deleted ||
         params.published || params.copied || params.ack_requirement ||

@@ -5387,7 +5387,7 @@ test("venue planning weeks remain scoped, prospective and accessible on mobile",
       .in("id", [publishedId, draftId, privateId]).order("id");
     expect(afterLensChanges.error).toBeNull();
     expect(afterLensChanges.data).toEqual(beforeLensChanges.data);
-    await page.goto(`${sharedRoster}&q=invalid-duplicate`);
+    await page.goto(`${sharedRoster}&lens=planning&date=2032-03-21&q=invalid-duplicate`);
     await expect(page.getByRole("alert").filter({ hasText: "Enter one team-member search" })).toBeVisible();
     await expect(page.getByText("Published service")).toHaveCount(0);
     await expect(page.getByText("Draft service")).toHaveCount(0);
