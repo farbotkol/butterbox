@@ -2331,7 +2331,7 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
   const roster = `/roster?business=${businessId}&venue=${venueId}&department=${fohId}&week=2032-03-29`;
   const publishedRoster = `/roster?business=${businessId}&venue=${venueId}&department=${fohId}&week=2032-04-05`;
   async function sourceShift() {
-    const result = await admin.from("shifts").select("id, employee_id, role_title, starts_at, updated_at, is_published, requires_acknowledgement")
+    const result = await admin.from("shifts").select("id, employee_id, role_title, starts_at, ends_at, updated_at, is_published, requires_acknowledgement")
       .eq("id", sourceId).single();
     expect(result.error).toBeNull();
     return result.data;
