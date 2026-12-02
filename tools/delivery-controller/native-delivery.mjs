@@ -168,6 +168,13 @@ async function advance(pr, issue) {
     return false;
   }
   if (blockingReview(reviews) || meta.reviewDecision === 'CHANGES_REQUESTED' || meta.reviewThreads.nodes.some(t => !t.isResolved)) {
+    // One native follow-up per head, not another custom repair state machine.
+    const marker = '<!-- butterbox-native-review-fix:' + head + ' -->';
+    const commentToken = process.env.BUTTERBOX_NATIVE_COMMENT_TOKEN;
+    if (commentToken && !(await paged('/issues/' + pr.number + '/comments')).some(c => c.user?.id === owner && c.body?.includes(marker))) {
+      await gh('/issues/' + pr.number + '/comments', 'POST', { body: marker +
+        '\n@copilot Address actionable blocking review findings on this PR. Preserve the authorized scope, tenant isolation and tests. Do not dismiss reviews or resolve unaddressed findings. Report any unresolved blocker.' }, commentToken);
+    }
     console.log('PR #' + pr.number + ' has unresolved review findings; keep open and continue other eligible work');
     return false;
   }
@@ -203,12 +210,12 @@ export async function main() {
       const pr = await gh('/pulls/' + row.number);
       const refs = (await pullMeta(pr)).closingIssuesReferences.nodes;
       for (const ref of refs.filter(r => r.repository.nameWithOwner === repo))
-        linked.set(ref.number, [...(linked.get(ref.number) ?? []), pr]);
+        linked.set(ref.number, [...(linked.get(ref.number) ?? []), { ...pr, closingRefCount: refs.length }]);
     } catch (error) { console.log('PR #' + row.number + ': ' + error.message); }
   }
   for (const issue of issues) {
     const matches = linked.get(issue.number) ?? [];
-    if (matches.length !== 1) continue;
+    if (matches.length !== 1 || matches[0].closingRefCount !== 1) continue;
     try { if (await advance(matches[0], issue)) return; }
     catch (error) { console.log('PR #' + matches[0].number + ': ' + error.message); }
   }
