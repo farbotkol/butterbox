@@ -29,7 +29,7 @@ The DEMO epic is an **internal evaluation milestone only**. Use a separately ver
   explicitly selected by the owner or dispatcher. Before starting, check the
   issue's dependencies, existing assignee and any linked PR. If the session
   has no authorized issue, wait for one.
-- Use the issue for fixed business requirements and acceptance criteria. For a controller lease explicitly carrying the standing-policy authorization, `.github/autonomy-policy.json` defines the permitted technical work areas; issue path lists are implementation hints, not additional restrictions. Older leases retain their original approved scope. Never modify the policy, controller, CI, credentials, production settings or access policies as product work. When creating an issue
+- Use the issue for fixed business requirements and acceptance criteria. For owner-approved native UX queue assignments, `.github/autonomy-policy.json` defines the permitted technical work areas; issue path lists are implementation hints, not additional restrictions. Legacy leases are historical and must not be resumed as native assignments. Never modify the policy, controller, CI, credentials, production settings or access policies as product work. When creating an issue
   from the backlog, put the `BB-` story ID in the title and link its product
   story and CSV row. Before coding, read the linked requirements,
   `IMPLEMENTATION_PROGRESS.md` and any applicable owner decisions. Resolve
@@ -191,31 +191,32 @@ The default is targeted verification, not a full regression after every story.
   audited exception, not permission to restore those files as live status.
 ## Autonomous Development delivery
 
-- The delivery controller may dispatch a canonical story with owner-authorized
-  queue labels, explicit priority and scope, cleared dependencies and an
-  exclusive lease. Owner authorization of the backlog still applies.
-- The autonomous Development lane uses independent AI acceptance of the pinned
-  issue criteria, executable criterion tests on the exact PR head, and the
-  required GitHub CI and branch rules. It uses the repository automation identity
-  to squash verified work. Do not request per-story human or owner approval.
-- Reconcile and close the issue only after confirming the exact Development
-  squash and successful Development deployment. Release the verified stopped
-  lease and continue with the next eligible story. After bounded verification
-  attempts, park unverifiable work with the issue open. Retain a lease while a
-  writer may still be active or its identity is uncertain.
-- Humans review the product after Development deployment and submit corrections
-  or additional requirements through the backlog. Managed-file exceptions
-  follow their existing approval policy.
-- Use a normal issue and PR description. Describe the observable outcome and
-  report actual test results. The controller records the work area, reconciles
-  PR links and independently checks the outcome using proportionate exact-head
-  evidence. Explicit issue scope remains binding. The current backlog wave is P0.
-- Repair verified failures on the leased PR with bounded attempts and scoped
-  edits. Retry verified infrastructure failures without editing product code.
-  Keep original evidence and stop safely when repair cannot be verified.
-- Butterbox has one environment, Development. Verify deployment through the
-  existing Vercel GitHub App's successful status for the Development squash.
-  Migration stories also require the existing Development migration job.
+- GitHub issues are the queue. The native delivery workflow assigns owner-approved
+  UX stories to Copilot in priority order once native issue dependencies are closed
+  as completed. GitHub assignment and linked PRs prevent duplicate dispatch.
+- The assigned issue defines the fixed outcome and acceptance criteria. Follow
+  the standing technical policy in `.github/autonomy-policy.json`; do not change
+  protected paths, permissions, infrastructure, production settings or tests to
+  avoid failures. Keep issue/PR descriptions accurate and link the canonical issue.
+- GitHub CI, ordinary independent native code review and GitHub branch rules
+  determine readiness. New migrations require the existing SQL scope screening,
+  database and targeted checks and independent review. Do not invent a separate
+  AI acceptance report, exclusive lease, task inventory or session handover.
+- Native Agent Merge repairs CI and conflicts; native review feedback is handled
+  on the same PR. Never dismiss or resolve findings that have not been addressed.
+  A failed or stalled PR remains visible and does not indefinitely block
+  unrelated dependency-ready work. No routine human approval is requested.
+- The workflow merges only the checked, reviewed exact head through GitHub's
+  protected squash merge endpoint. Native closing references close completed
+  stories. For partial work, remove automatic closing references and report the
+  remaining work rather than claiming completion.
+- Development deployment and the existing Vercel/Supabase migration workflows
+  remain unchanged. Report deployment failures separately; do not invent a
+  deployment success or claim production readiness. Humans review the delivered
+  product and submit corrections through the backlog.
+- The previous leased controller, recovery scripts and historical tags are
+  retained for audit/rollback only. Do not reactivate them while the native
+  delivery workflow is enabled.
 
 ## Copilot pull request links and evidence
 
@@ -229,7 +230,7 @@ The default is targeted verification, not a full regression after every story.
 - GitHub auto-close wording (`Fixes #N`, `Closes #N`, `Resolves #N`) may
   close an issue when the PR merges into the default branch. Prefer a reference
   without auto-closing for partial work. Do not intentionally close an issue
-  before the acceptance criteria are complete. For partial controller work,
+  before the acceptance criteria are complete. For partial work,
   check the rendered PR description after creation, including any suffix
   inserted by the coding agent, and remove closing references before review.
 - Existing issue/PR evidence archives may be retained for traceability; do not
