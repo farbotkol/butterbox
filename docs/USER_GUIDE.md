@@ -1180,8 +1180,9 @@ groups and actions relevant to your role appear. Employees can still read **Rost
 **Help** is a separate utility beneath the groups. Hiding a link does not
 grant or deny access; current server permissions still apply to every page.
 
-On a narrow screen choose **Menu** to open the scrollable list. Choosing a page
-or pressing **Escape** closes it; **Escape** returns focus to **Menu**. On
+On a narrow screen choose **More** (managers) or **Me** (employees) to open the
+scrollable list. Choosing a page, moving focus outside navigation, or pressing
+**Escape** closes it; **Escape** returns focus to the button. On
 wider screens the sidebar scrolls independently when needed. The current
 business and selected venue follow navigation where supported; business-wide
 **Hours & labour**, **Permissions** and **Audit history** retain their own

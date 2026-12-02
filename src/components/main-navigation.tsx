@@ -62,6 +62,9 @@ export function MainNavigation({ role, businessId, venueId }: { role: string; bu
 
   return (
     <nav aria-label="Main navigation" className="px-3 pb-3 md:px-2 md:pb-4 lg:px-3"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && open) {
           setOpen(false);

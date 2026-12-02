@@ -13555,6 +13555,11 @@ test("navigation UX: role visibility and direct-route authorization", async ({ b
           await expect(mobileTabs.getByRole("link")).toHaveText(["Today", "Clock", "Schedule", "Inbox"]);
           const me = mobileTabs.getByRole("button", { name: "Me" });
           await expect(me).toHaveAttribute("aria-expanded", "true");
+          await nav.getByRole("link", { name: "Help", exact: true }).focus();
+          await rolePage.keyboard.press("Tab");
+          await expect(rolePage.getByRole("button", { name: "Sign out" })).toBeFocused();
+          await expect(me).toHaveAttribute("aria-expanded", "false");
+          await openMainNavigation(rolePage);
           await me.click();
           await expect(mobileTabs.getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
           for (const [label, pathname] of [
@@ -13749,11 +13754,22 @@ for (const width of [320, 375, 390, 768, 1024, 1440]) {
         await expect(nav.getByRole("link", { name: "Dashboard", exact: true })).toBeFocused();
         await page.keyboard.press("Shift+Tab");
         await expect(menu).toBeFocused();
+        await expect(menu).toHaveAttribute("aria-expanded", "true");
         await nav.getByRole("link", { name: "Help", exact: true }).focus();
         await expect(nav.getByRole("link", { name: "Help", exact: true })).toBeFocused();
         await page.keyboard.press("Escape");
         await expect(menu).toHaveAttribute("aria-expanded", "false");
         await expect(menu).toBeFocused();
+        await openMainNavigation(page);
+        await nav.getByRole("link", { name: "Help", exact: true }).focus();
+        await page.keyboard.press("Tab");
+        await expect(page.getByRole("button", { name: "Sign out" })).toBeFocused();
+        await expect(menu).toHaveAttribute("aria-expanded", "false");
+        await openMainNavigation(page);
+        await mobileTabs.getByRole("link", { name: "Today" }).focus();
+        await page.keyboard.press("Shift+Tab");
+        await expect(page.getByRole("link", { name: "Butterbox home" })).toBeFocused();
+        await expect(menu).toHaveAttribute("aria-expanded", "false");
         await openMainNavigation(page);
       } else {
         await expect(menu).toBeHidden();
