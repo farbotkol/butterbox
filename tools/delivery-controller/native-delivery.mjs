@@ -42,6 +42,15 @@ export function independentReview(reviews, pr) {
       ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(r.author_association)));
 }
 
+export function blockingReview(reviews) {
+  const latest = new Map();
+  for (const review of [...reviews].sort((a, b) => a.id - b.id)) {
+    if (['CHANGES_REQUESTED', 'APPROVED', 'DISMISSED'].includes(review.state))
+      latest.set(review.user?.id, review.state);
+  }
+  return [...latest.values()].includes('CHANGES_REQUESTED');
+}
+
 export function freshWork(issues, linked, now = Date.now()) {
   // One stalled issue never owns the queue. Limit fresh concurrent work to two;
   // an old assignment is not reassigned or deleted merely because time elapsed.
@@ -149,13 +158,16 @@ async function advance(pr, issue) {
   }
   const reviews = await paged(path + '/reviews');
   const meta = await pullMeta(pr);
+  const refs = meta.closingIssuesReferences.nodes;
+  if (refs.length !== 1 || refs[0].number !== issue.number || refs[0].repository.nameWithOwner !== repo)
+    throw new Error('PR must close exactly its authorized issue');
   if (!independentReview(reviews, pr)) {
     if (!pr.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]'))
       cli(['pr', 'edit', String(pr.number), '--add-reviewer', '@copilot']);
     console.log('PR #' + pr.number + ' waiting for native code review on ' + head);
     return false;
   }
-  if (meta.reviewDecision === 'CHANGES_REQUESTED' || meta.reviewThreads.nodes.some(t => !t.isResolved)) {
+  if (blockingReview(reviews) || meta.reviewDecision === 'CHANGES_REQUESTED' || meta.reviewThreads.nodes.some(t => !t.isResolved)) {
     console.log('PR #' + pr.number + ' has unresolved review findings; keep open and continue other eligible work');
     return false;
   }
@@ -164,11 +176,17 @@ async function advance(pr, issue) {
     fresh.base.sha !== pr.base.sha || fresh.base.ref !== base || fresh.mergeable !== true) return false;
   // Do not enable persistent auto-merge on an unreviewed future head. GitHub's
   // native merge endpoint enforces its ruleset and refuses a changed head.
-  const merged = await gh(path + '/merge', 'PUT', { sha: head, merge_method: 'squash' }, auth.user);
+  const merged = await gh(path + '/merge', 'PUT', { sha: head, merge_method: 'squash' });
   if (merged?.merged !== true || !sha(merged.sha)) throw new Error('GitHub did not confirm merge');
   console.log('MERGED PR #' + pr.number + ' for issue #' + issue.number + ' at ' + merged.sha);
   // Native closing references on the default branch normally close the issue.
   // No custom acceptance or deployment ledger is required.
+  const currentIssue = await gh('/issues/' + issue.number);
+  if (currentIssue.state === 'open') {
+    const confirmed = await gh(path);
+    if (confirmed.merged && confirmed.head.sha === head && confirmed.merge_commit_sha === merged.sha)
+      await gh('/issues/' + issue.number, 'PATCH', { state: 'closed', state_reason: 'completed' });
+  }
   return true;
 }
 
