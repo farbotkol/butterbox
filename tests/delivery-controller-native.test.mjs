@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueIssue, dependenciesComplete, checkState, checksRequired, independentReview,
-  blockingReview, freshWork } from '../tools/delivery-controller/native-delivery.mjs';
+  blockingReview, freshWork, writerState, repairDecision, scopeConflict } from '../tools/delivery-controller/native-delivery.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40);
 const repoUrl = 'https://api.github.com/repos/farbotkol/butterbox';
@@ -65,4 +65,33 @@ test('an old assigned task remains assigned without blocking new unrelated work'
   assert.equal(freshWork([recent, stale], new Map(), now), 1);
   assert.equal(freshWork([recent, stale], new Map([[350, [{ updated_at: '2026-12-02T03:59:00Z' }]]]), now), 2);
   assert.equal(freshWork([stale], new Map(), now), 0);
+});
+
+const branchPR={number:385,head:{ref:'copilot/roster',sha:head}};
+const run=(overrides={})=>({id:1,event:'dynamic',name:'Running Copilot cloud agent',head_branch:branchPR.head.ref,
+  head_repository:{full_name:'farbotkol/butterbox'},actor:{id:198982749},status:'completed',conclusion:'success',
+  head_sha:other,created_at:'2026-12-02T01:00:00Z',updated_at:'2026-12-02T01:10:00Z',...overrides});
+test('historical native writer evidence survives a subsequent head; live or missing writers block',()=>{
+  assert.equal(writerState([run()],branchPR),'stopped');
+  assert.equal(writerState([run(),run({id:2,status:'in_progress'})],branchPR),'active');
+  assert.equal(writerState([],branchPR),'unknown');
+  assert.equal(writerState([run({head_branch:'copilot/unrelated'})],branchPR),'unknown');
+});
+test('overlapping roster scope is serialized; independent navigation scope may proceed',()=>{
+  assert.equal(scopeConflict(['src/app/roster'],['src/app/roster/page.tsx']),true);
+  assert.equal(scopeConflict(['src/app/roster','docs/USER_GUIDE.md'],['src/components/app-shell.tsx','docs/USER_GUIDE.md']),false);
+  assert.equal(scopeConflict([],['src/app/roster']),true);
+});
+test('native repair waits for activity, counts actual runs and limits attempts and elapsed time',()=>{
+  const now=Date.parse('2026-12-02T04:00:00Z'),limits={attempts:5,idle:3600000,window:21600000};
+  const native=run({name:'Agent Merge on PR #385'});
+  const request={user:{id:11307166},body:'<!-- butterbox-recovery:ci:'+head+':123 -->',created_at:'2026-12-02T02:00:00Z'};
+  const args={now,limits,head,comments:[],runs:[native]};
+  assert.equal(repairDecision(args),'request');
+  assert.equal(repairDecision({...args,runs:[run({status:'in_progress'})]}),'waiting');
+  assert.equal(repairDecision({...args,comments:[request]}),'unconfirmed');
+  assert.equal(repairDecision({...args,comments:[request],now:Date.parse('2026-12-02T02:10:00Z')}),'waiting');
+  assert.equal(repairDecision({...args,comments:[request],runs:[native,run({id:2,created_at:'2026-12-02T02:01:00Z',updated_at:'2026-12-02T03:30:00Z'})]}),'waiting');
+  assert.equal(repairDecision({...args,runs:Array.from({length:5},(_,id)=>({...native,id}))}),'exhausted');
+  assert.equal(repairDecision({...args,now:Date.parse('2026-12-02T08:00:00Z')}),'exhausted');
 });

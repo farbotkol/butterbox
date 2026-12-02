@@ -2,6 +2,7 @@
 // GitHub issues and PRs are the only runtime state. No leases or agent-task inventory.
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { nativeLimits } from './native-repair.mjs';
 import { ownerApprovedQueueLabels, queuePriority } from './queue.mjs';
 import { productScope, scopedProductFiles, readProductDiff, standingPolicyDigest, standingPolicyPrompt } from './product.mjs';
 
@@ -56,6 +57,92 @@ export function freshWork(issues, linked, now = Date.now()) {
   // an old assignment is not reassigned or deleted merely because time elapsed.
   return issues.filter(i => copilotAssigned(i) && Math.max(Date.parse(i.updated_at) || 0,
     ...((linked.get(i.number) ?? []).map(p => Date.parse(p.updated_at) || 0))) > now - 90 * 60000).length;
+}
+
+// Use the actual branch run history, not a check attached to a previous commit.
+// Missing or incomplete inventory is never evidence that a writer has stopped.
+export function writerState(runs, pr) {
+  if (!Array.isArray(runs)) throw new Error('Missing native run inventory');
+  const writers = runs.filter(r => r.event === 'dynamic' &&
+    r.head_branch === pr.head.ref && r.head_repository?.full_name === repo &&
+    (r.actor?.id === coder || r.actor?.login === 'Copilot') &&
+    (r.name === 'Running Copilot cloud agent' || r.name === 'Agent Merge on PR #' + pr.number));
+  if (writers.some(r => r.status !== 'completed')) return 'active';
+  return writers.length && writers.every(r => r.status === 'completed') ? 'stopped' : 'unknown';
+}
+
+export function repairDecision({runs, comments, now, limits, head}) {
+  if (runs.some(r=>r.status!=='completed')) return 'waiting';
+  const completed = runs.filter(r => r.status === 'completed' && r.name?.startsWith('Agent Merge on PR #'));
+  const requests = comments.filter(c => c.user?.id === owner &&
+    (/^<!-- butterbox-recovery:(?:ci|review|resume):[a-f0-9]{40}:\d+ -->/.test(c.body ?? '') || /^@copilot\b/i.test(c.body ?? '')));
+  const first = Math.min(...[...completed,...requests].map(r => Date.parse(r.created_at)).filter(Number.isFinite));
+  const last = Math.max(...[...completed,...requests,...runs.filter(r=>requests.some(c=>Date.parse(r.created_at)>=Date.parse(c.created_at)-1000))].map(r => Date.parse(r.updated_at ?? r.created_at)).filter(Number.isFinite));
+  if (requests.length) {
+    const requestAt = Math.max(...requests.map(r=>Date.parse(r.created_at)));
+    if (!runs.some(r=>r.name === 'Running Copilot cloud agent' && Date.parse(r.created_at) >= requestAt - 1000))
+      return now-requestAt >= limits.idle ? 'unconfirmed' : 'waiting';
+  }
+  const followups = runs.filter(r => r.name === 'Running Copilot cloud agent' &&
+    requests.some(c=>Date.parse(r.created_at) >= Date.parse(c.created_at)-1000));
+  if (completed.length + followups.length >= limits.attempts || now-first >= limits.window) return 'exhausted';
+  if (now-last < limits.idle) return 'waiting';
+  return 'request';
+}
+
+export function scopeConflict(left,right) {
+  if (!left?.length || !right?.length) return true;
+  // Shared end-to-end suites and guide are reconciled at the base-update gate.
+  // Product implementation areas, however, must not overlap.
+  const product = paths=>paths.filter(p=>!p.startsWith('tests/') && p!=='docs/USER_GUIDE.md');
+  return product(left).some(a=>product(right).some(b=>a===b||a.startsWith(b+'/')||b.startsWith(a+'/')));
+}
+function contextPaths(issue) {
+  return productScope(issue,undefined,standingPolicyDigest)?.contextPaths;
+}
+async function branchRuns(pr) {
+  const path='/actions/runs?branch='+encodeURIComponent(pr.head.ref)+'&event=dynamic&per_page=100';
+  const snapshot=await gh(path);
+  if (!Array.isArray(snapshot.workflow_runs)||snapshot.total_count!==snapshot.workflow_runs.length)
+    throw new Error('Incomplete native writer inventory for PR #'+pr.number);
+  return snapshot.workflow_runs.filter(r=>r.head_branch===pr.head.ref && r.head_repository?.full_name===repo &&
+    (r.actor?.id===coder || r.actor?.login==='Copilot') &&
+    (r.name==='Running Copilot cloud agent'||r.name==='Agent Merge on PR #'+pr.number));
+}
+async function verifyFresh(pr) {
+  const fresh=await gh('/pulls/'+pr.number);
+  if(fresh.state!=='open'||fresh.head.sha!==pr.head.sha||fresh.base.ref!==base) throw new Error('PR changed; retry next cycle');
+  if(writerState(await branchRuns(fresh),fresh)!=='stopped') throw new Error('Native writer not confirmed stopped');
+  return fresh;
+}
+async function followup(pr,issue,runs,kind,diagnostic) {
+  const limits=nativeLimits(process.env);
+  const comments=await paged('/issues/'+pr.number+'/comments');
+  const decision=repairDecision({runs,comments,now:Date.now(),limits,head:pr.head.sha});
+  if(decision==='unconfirmed') throw new Error('Native followup did not produce an observable session; retain PR');
+  if(decision!=='request') {
+    console.log('NATIVE_RECOVERY_'+decision.toUpperCase()+' PR #'+pr.number);
+    return false;
+  }
+  const token=process.env.BUTTERBOX_NATIVE_COMMENT_TOKEN;
+  if(!token) throw new Error('Native comment credential missing');
+  const agentPath='/agents/repos/'+repo+'/pulls/'+pr.number+'/agent-merge';
+  const config=await request(agentPath,{token:auth.user,missing:true});
+  if(config!==null) {
+    await verifyFresh(pr);
+    await request(agentPath,{method:'DELETE',token:auth.user});
+    if(await request(agentPath,{token:auth.user,missing:true})!==null) throw new Error('Agent Merge disarm unconfirmed');
+    console.log('Native Agent Merge disarmed; recheck writer next cycle');
+    return false;
+  }
+  await verifyFresh(pr);
+  const marker='<!-- butterbox-recovery:'+kind+':'+pr.head.sha+':'+Date.now()+' -->';
+  const body=marker+'\n@copilot '+diagnostic+' Work on this existing PR for issue #'+issue.number+
+    ' only. Preserve all acceptance criteria, existing security and tests; do not merge or modify governance.';
+  const saved=await gh('/issues/'+pr.number+'/comments','POST',{body},token);
+  if(saved?.user?.id!==owner||saved.body!==body) throw new Error('Native followup comment not confirmed');
+  console.log('NATIVE_RECOVERY_REQUESTED PR #'+pr.number+' '+kind);
+  return true;
 }
 
 const auth = { read: process.env.GITHUB_TOKEN, user: process.env.COPILOT_AGENT_USER_TOKEN };
@@ -128,22 +215,45 @@ async function advance(pr, issue) {
   if (!await approved(issue) || !copilotAssigned(issue)) return;
   const scope = productScope(issue, undefined, standingPolicyDigest);
   if (!scope) throw new Error('Missing standing scope');
+  const runs=await branchRuns(pr);
+  const writer=writerState(runs,pr);
+  if(writer!=='stopped') {
+    console.log('PR #'+pr.number+' native writer '+writer);
+    return false;
+  }
+  if(pr.changed_files===0) {
+    if(pr.draft) return followup(pr,issue,runs,'resume','Resume implementation from current Development. The existing PR contains no product changes. Recheck sequencing and do not overwrite other work.');
+    throw new Error('Empty product PR cannot advance');
+  }
   scopedProductFiles(scope, await readProductDiff(paged, gh, pr));
   const head = pr.head.sha;
   const checks = await gh('/commits/' + head + '/check-runs?filter=latest&per_page=100');
-  if (pr.draft) {
-    if (checkState(checks, 'copilot', head) === 'success') {
-      cli(['pr', 'ready', String(pr.number)]);
-      console.log('PR #' + pr.number + ' ready for native review');
-    }
-    return false;
-  }
   const states = checksRequired.map(name => checkState(checks, name, head));
   const failing = states.some(state => ['failure', 'cancelled', 'timed_out', 'action_required'].includes(state));
+  if (pr.draft) {
+    // A successful historical coding session plus stopped writer and scoped
+    // diff is enough to leave draft; CI and review still gate merging.
+    await verifyFresh(pr);
+    cli(['pr', 'ready', String(pr.number)]);
+    console.log('PR #' + pr.number + ' ready for native review');
+    return true;
+  }
+  if (states.includes('pending')) return false;
   if (failing || pr.mergeable === false) {
-    // Native repair only; no custom repair sessions, counters or exclusive locks.
-    await agentMerge(pr);
-    return false;
+    const native=runs.filter(r=>r.name==='Agent Merge on PR #'+pr.number);
+    const comments=await paged('/issues/'+pr.number+'/comments');
+    const decision=repairDecision({runs,comments,now:Date.now(),limits:nativeLimits(process.env),head});
+    if(decision==='unconfirmed') throw new Error('Native followup did not produce an observable session; retain PR');
+    if(decision!=='request') {
+      console.log('NATIVE_RECOVERY_'+decision.toUpperCase()+' PR #'+pr.number);
+      return false;
+    }
+    if(!native.length && !comments.some(c=>c.user?.id===owner && (c.body?.includes('butterbox-recovery:') || /^@copilot\b/i.test(c.body ?? '')))) {
+      await verifyFresh(pr);
+      await agentMerge(pr);
+      return true;
+    }
+    return followup(pr,issue,runs,'ci','Repair failed CI or merge conflicts on exact head '+head+'. Inspect failed GitHub Actions logs and reproduce failures. Do not weaken tests.');
   }
   if (states.some(state => state !== 'success') || pr.mergeable !== true) {
     console.log('PR #' + pr.number + ' waiting for exact-head CI or GitHub mergeability');
@@ -152,6 +262,7 @@ async function advance(pr, issue) {
   const relation = await gh('/compare/' + pr.base.sha + '...' + head);
   if (!Number.isSafeInteger(relation.behind_by)) throw new Error('Missing base comparison');
   if (relation.behind_by > 0) {
+    await verifyFresh(pr);
     await gh(path + '/update-branch', 'PUT', { expected_head_sha: head }, auth.user);
     console.log('PR #' + pr.number + ' updated against Development; retest new head');
     return false;
@@ -163,22 +274,22 @@ async function advance(pr, issue) {
     throw new Error('PR must close exactly its authorized issue');
   if (!independentReview(reviews, pr)) {
     if (!pr.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]'))
-      cli(['pr', 'edit', String(pr.number), '--add-reviewer', '@copilot']);
+      { await verifyFresh(pr); cli(['pr', 'edit', String(pr.number), '--add-reviewer', '@copilot']); }
     console.log('PR #' + pr.number + ' waiting for native code review on ' + head);
     return false;
   }
   if (blockingReview(reviews) || meta.reviewDecision === 'CHANGES_REQUESTED' || meta.reviewThreads.nodes.some(t => !t.isResolved)) {
-    // One native follow-up per head, not another custom repair state machine.
-    const marker = '<!-- butterbox-native-review-fix:' + head + ' -->';
-    const commentToken = process.env.BUTTERBOX_NATIVE_COMMENT_TOKEN;
-    if (commentToken && !(await paged('/issues/' + pr.number + '/comments')).some(c => c.user?.id === owner && c.body?.includes(marker))) {
-      await gh('/issues/' + pr.number + '/comments', 'POST', { body: marker +
-        '\n@copilot Address actionable blocking review findings on this PR. Preserve the authorized scope, tenant isolation and tests. Do not dismiss reviews or resolve unaddressed findings. Report any unresolved blocker.' }, commentToken);
-    }
-    console.log('PR #' + pr.number + ' has unresolved review findings; keep open and continue other eligible work');
-    return false;
+    return followup(pr,issue,runs,'review','Address actionable blocking review findings. Do not dismiss reviews or resolve unaddressed findings. Report unresolved blockers.');
+
   }
-  const fresh = await gh(path);
+  const agentPath='/agents/repos/'+repo+'/pulls/'+pr.number+'/agent-merge';
+  if(await request(agentPath,{token:auth.user,missing:true})!==null) {
+    await verifyFresh(pr);
+    await request(agentPath,{method:'DELETE',token:auth.user});
+    if(await request(agentPath,{token:auth.user,missing:true})!==null) throw new Error('Agent Merge disarm unconfirmed');
+    return true;
+  }
+  const fresh = await verifyFresh(pr);
   if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== head ||
     fresh.base.sha !== pr.base.sha || fresh.base.ref !== base || fresh.mergeable !== true) return false;
   // Do not enable persistent auto-merge on an unreviewed future head. GitHub's
@@ -211,9 +322,14 @@ export async function main() {
       const refs = (await pullMeta(pr)).closingIssuesReferences.nodes;
       for (const ref of refs.filter(r => r.repository.nameWithOwner === repo))
         linked.set(ref.number, [...(linked.get(ref.number) ?? []), { ...pr, closingRefCount: refs.length }]);
-    } catch (error) { console.log('PR #' + row.number + ': ' + error.message); }
+    } catch (error) { throw new Error('Cannot establish complete PR linkage: #' + row.number + ': ' + error.message); }
   }
-  for (const issue of issues) {
+  const ordered=[...issues].sort((a,b)=>queuePriority(a).minor-queuePriority(b).minor||a.number-b.number);
+  const outstanding=ordered.filter(i=>copilotAssigned(i)||linked.has(i.number));
+  const earlierConflict=issue=>outstanding.some(other=>other.number!==issue.number &&
+    queuePriority(other).minor<queuePriority(issue).minor && scopeConflict(contextPaths(issue),contextPaths(other)));
+  for (const issue of ordered) {
+    if(earlierConflict(issue)) { console.log('Issue #'+issue.number+' waiting for earlier overlapping story'); continue; }
     const matches = linked.get(issue.number) ?? [];
     if (matches.length !== 1 || matches[0].closingRefCount !== 1) continue;
     try { if (await advance(matches[0], issue)) return; }
@@ -227,7 +343,7 @@ export async function main() {
     .sort((a, b) => queuePriority(a).minor - queuePriority(b).minor || a.number - b.number);
   for (const row of candidates) {
     const issue = await gh('/issues/' + row.number);
-    if (issue.assignees?.length !== 0 || !await approved(issue)) continue;
+    if (issue.assignees?.length !== 0 || !await approved(issue) || outstanding.some(other=>scopeConflict(contextPaths(issue),contextPaths(other)))) continue;
     const instructions = standingPolicyPrompt + ' Implement the fixed story requirements. Link the issue with Closes #' +
       issue.number + '. Keep the required CI and tests intact; report evidence and limitations. ' +
       'Use ordinary native GitHub review, CI and merge. The historical issue path list is context, not a new lease. ' +
