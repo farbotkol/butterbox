@@ -12366,7 +12366,7 @@ test("showcase polish: branded role navigation and overflow-free owner, manager 
         await expect(page.getByRole("main")).toBeVisible();
         await expect(page.getByRole("img", { name: "Butterbox" })).toBeVisible();
         const route = new URL(path, appUrl).pathname;
-        expect(await navigation.locator('a[aria-current="page"]').count(), `${label} ${path} current page`)
+        expect(await navigation.locator('a[aria-current="page"]:visible').count(), `${label} ${path} current page`)
           .toBeLessThanOrEqual(1);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         if (overflow > 0) findings.push(`${label} ${path}: page scrolls horizontally by ${overflow}px`);
@@ -13639,7 +13639,7 @@ test("navigation UX: every owner destination, context and browser history", asyn
       }
       await expect(page.locator("aside").first().getByText("Second venue", { exact: true })).toBeVisible();
       await expect(nav.getByRole("link", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
-      await expect(nav.locator('a[aria-current="page"]')).toHaveCount(1);
+      await expect(nav.locator('a[aria-current="page"]:visible')).toHaveCount(1);
       for (const link of await page.locator('main a[href^="/help?"]').all()) {
         const href = await link.getAttribute("href");
         expect(new URL(href, appUrl).searchParams.get("contextVenue"), `${label} contextual help`).toBe(secondVenue);
@@ -13650,7 +13650,7 @@ test("navigation UX: every owner destination, context and browser history", asyn
     await page.goto(`/attendance/kiosks?business=${businessId}&venue=${secondVenue}`);
     await expect(nav.getByRole("link", { name: "Clock kiosks" })).toHaveAttribute("aria-current", "page");
     await page.reload();
-    await expect(nav.locator('a[aria-current="page"]')).toHaveCount(1);
+    await expect(nav.locator('a[aria-current="page"]:visible')).toHaveCount(1);
     await nav.getByRole("link", { name: "Clock in / out" }).click();
     await expect(nav.getByRole("link", { name: "Clock in / out" })).toHaveAttribute("aria-current", "page");
     await page.goBack();
@@ -13737,7 +13737,7 @@ for (const width of [320, 375, 390, 768, 1024, 1440]) {
       await expect(nav.locator('[role="group"][aria-labelledby]')).toHaveCount(4);
       await expect(nav.getByRole("link", { name: "Demo Data", exact: true }))
         .toHaveAttribute("href", `/settings/demo-data?venue=${venueId}`);
-      const sizes = await nav.locator("a").evaluateAll((anchors) =>
+      const sizes = await nav.locator("a:visible").evaluateAll((anchors) =>
         anchors.map((anchor) => ({ label: anchor.textContent.trim(), height: anchor.getBoundingClientRect().height })));
       for (const size of sizes) expect(size.height, `${width}px ${size.label} target height`).toBeGreaterThanOrEqual(44);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

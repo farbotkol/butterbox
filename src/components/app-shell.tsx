@@ -34,7 +34,8 @@ export function AppShell({
         Skip to main content
       </a>
       <aside className="border-b border-line bg-white md:fixed md:inset-y-0 md:z-20 md:flex md:w-[76px] md:flex-col md:overflow-y-auto md:overscroll-contain md:border-b-0 md:border-r lg:w-[246px]">
-        <Link href={`/?${homeParams}`} className="flex items-center gap-3 px-5 py-4 md:justify-center md:px-2 md:py-5 lg:justify-start lg:px-6">
+        <Link href={`/?${homeParams}`} aria-label="Butterbox home"
+          className="flex items-center gap-3 px-5 py-4 md:justify-center md:px-2 md:py-5 lg:justify-start lg:px-6">
           <BrandMark className="hidden h-9 w-9 md:block lg:hidden" />
           <BrandLockup compact className="h-9 md:hidden lg:block" />
         </Link>
