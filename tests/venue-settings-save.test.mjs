@@ -31,6 +31,30 @@ test("one responsive Save changes action is available to edit venue settings", a
   assert.deepEqual(venueSettingsSaveButtonState(true, false), { disabled: false, label: "Save changes" });
 });
 
+test("venue policies are grouped by consequence under the shared save form", async () => {
+  const page = await readFile(new URL("../src/app/settings/organisation/page.tsx", import.meta.url), "utf8");
+  for (const section of [
+    "Roster planning week settings",
+    "Roster publication settings",
+    "Roster conflict rules",
+    "Venue location and geofence",
+    "Clock location verification",
+  ]) assert.ok(page.includes(`aria-label="${section}"`), `expected ${section} section`);
+
+  const locationStart = page.indexOf('<section aria-label="Venue location and geofence"');
+  const clockStart = page.indexOf('<section aria-label="Clock location verification"');
+  const location = page.slice(locationStart, page.indexOf("</section>", locationStart));
+  const clock = page.slice(clockStart, page.indexOf("</section>", clockStart));
+  assert.ok(location.includes('name="latitude"'));
+  assert.ok(location.includes("Recent location changes"));
+  assert.ok(!location.includes('name="enabled"'));
+  assert.ok(!location.includes("Recent clock location setting changes"));
+  assert.ok(clock.includes('name="enabled"'));
+  assert.ok(clock.includes("Recent clock location setting changes"));
+  assert.ok(page.indexOf("<VenueSettingsForm") < locationStart);
+  assert.ok(page.indexOf("</VenueSettingsForm>") > clockStart);
+});
+
 test("a change to one setting saves only its section", async () => {
   const desired = { ...defaults, mode: "approval" };
   assert.deepEqual(changedVenueSettingsSections(defaults, desired), ["publicationMode"]);
