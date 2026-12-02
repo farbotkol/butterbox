@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueIssue, dependenciesComplete, checkState, checksRequired, independentReview,
-  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread } from '../tools/delivery-controller/native-delivery.mjs';
+  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread, verificationDecision } from '../tools/delivery-controller/native-delivery.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40);
 const repoUrl = 'https://api.github.com/repos/farbotkol/butterbox';
@@ -172,4 +172,27 @@ test('verified reconciliation confirms mutation and readback and fails closed on
   assert.equal(calls,1);
   await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh,mutate:async()=>({errors:[{type:'FORBIDDEN'}]}),read}),/not confirmed/);
   await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh,mutate,read:async()=>({...await read(),headRefOid:other})}),/readback not confirmed/);
+});
+
+test('verification attempts are bounded per exact head; legacy reservation counts and cooldown applies',()=>{
+  const now=Date.parse('2026-12-03T00:00:00Z');
+  const reservation=(minutes,overrides={})=>({user:{id:41898282},created_at:new Date(now-minutes*60000).toISOString(),
+    body:'<!-- butterbox-review-verification:'+head+' -->\nIndependent re-review requested',...overrides});
+  const decide=(comments,pending=false)=>verificationDecision({comments,head,now,pending});
+  assert.deepEqual(decide([]),{state:'request',attempts:0});
+  assert.deepEqual(decide([reservation(20)]),{state:'request',attempts:1});
+  assert.deepEqual(decide([reservation(20),reservation(5)]),{state:'pending',attempts:2});
+  assert.deepEqual(decide([reservation(40),reservation(20)]),{state:'request',attempts:2});
+  assert.deepEqual(decide([reservation(40),reservation(20),reservation(5)]),{state:'pending',attempts:3});
+  const exhausted=[reservation(60),reservation(40),reservation(20)];
+  assert.deepEqual(decide(exhausted),{state:'exhausted',attempts:3});
+  assert.deepEqual(decide([...exhausted,reservation(1,{body:'<!-- butterbox-review-verification-exhausted:'+head+' -->\n@farbotkol'})]),{state:'escalated',attempts:3});
+  assert.deepEqual(decide(exhausted,true),{state:'pending',attempts:3});
+  assert.deepEqual(decide([reservation(1,{user:{id:11307166}}),reservation(1,{body:'<!-- butterbox-review-verification:'+other+' -->\nIndependent review'}),reservation(1,{body:'<!-- butterbox-recovery:review:'+head+':123 -->\n@copilot repair'})]),{state:'request',attempts:0});
+  assert.deepEqual(decide([reservation(20,{created_at:'invalid'})]),{state:'uncertain',attempts:1});
+});
+test('observed alternative approval wording still requires explicit individual resolution',()=>{
+  const newer=approvedBody.replace('There are no active review issues','No active review issues were identified');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(newer+section('1 resolved since last review',item))],reviewPR),'verified');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(newer+section('1 open issue',item))],reviewPR),'uncertain');
 });
