@@ -2667,7 +2667,10 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     expect((await admin.from("shifts").select("ends_at").eq("id", overnightId).single()).data?.ends_at)
       .toBe("2032-03-30T02:15:00+00:00");
 
-    await overnightActions.locator("summary").click();
+    if (!await overnightActions.evaluate((details) => details.open)) {
+      await overnightActions.locator("summary").click();
+    }
+    await expect(overnightActions.getByRole("link", { name: "Resize or edit draft", exact: true })).toBeVisible();
     await overnightActions.getByRole("link", { name: "Resize or edit draft", exact: true }).click();
     await overnightEditor.getByLabel("Starts", { exact: true }).fill("2032-03-31T01:00");
     await overnightEditor.getByLabel("Ends", { exact: true }).fill("2032-03-31T03:00");
