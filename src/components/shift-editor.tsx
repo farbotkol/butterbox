@@ -169,15 +169,20 @@ export function ShiftEditorDrawer({ title, ...editorProps }: ShiftEditorProps & 
         const url = new URL(window.location.href);
         const saved = url.searchParams.get("saved");
         const hash = /^#(roster-shift-[0-9a-f-]{36})$/i.exec(url.hash);
-        const savedTarget = (saved === "1" || saved === "edited") && hash
-          ? document.getElementById(hash[1]) : null;
+        const savedReturn = (saved === "1" || saved === "edited") && hash;
+        const agendaTarget = savedReturn
+          ? document.getElementById(`roster-agenda-shift-${editorProps.shiftId}`) : null;
+        const savedTarget = savedReturn
+          ? agendaTarget?.getClientRects().length ? agendaTarget : document.getElementById(hash[1])
+          : null;
         const editedShiftTarget = editorProps.shiftId
           ? document.getElementById(`roster-shift-${editorProps.shiftId}`) : null;
-        const target = savedTarget ?? editedShiftTarget;
+        const openerTarget = opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length
+          ? opener : null;
+        const target = savedReturn ? savedTarget ?? editedShiftTarget : openerTarget ?? editedShiftTarget;
         const collapsedControl = target?.closest("tbody")?.querySelector<HTMLElement>('button[aria-expanded="false"]');
         const destination = target?.getClientRects().length ? target
-          : collapsedControl ?? (opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length
-            ? opener : document.getElementById("roster-heading"));
+          : collapsedControl ?? openerTarget ?? document.getElementById("roster-heading");
         destination?.focus({ preventScroll: true });
       }}>
       <div className="flex items-start justify-between gap-4">

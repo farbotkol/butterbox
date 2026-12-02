@@ -1232,7 +1232,8 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                         : "Open shift";
                       const shiftDate = getVenueDate(shift.starts_at, workspace.venue.timezone);
                       return (
-                        <li key={`${date}:${shift.id}`} className="min-w-0 rounded-lg border border-line bg-white p-3">
+                        <li key={`${date}:${shift.id}`} id={`roster-agenda-shift-${shift.id}`} tabIndex={-1}
+                          className="min-w-0 rounded-lg border border-line bg-white p-3 focus:outline-2 focus:outline-ocean">
                           <p className="break-words text-sm font-semibold">
                             {shift.role_title} · {employeeName}
                           </p>

@@ -2629,6 +2629,21 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     await expect(mobileChange).toHaveCount(0);
     await expect(mobileActions.getByRole("button", { name: "Move or assign", exact: true })).toBeFocused();
     expect(await sourceShift()).toEqual(unchangedMobileSource);
+    await mobileActions.getByRole("link", { name: "Resize or edit draft", exact: true }).click();
+    const mobileResizeEditor = page.getByRole("form", { name: "Edit draft shift", exact: true });
+    await expect(mobileResizeEditor).toBeVisible();
+    await mobileResizeEditor.getByRole("link", { name: "Cancel", exact: true }).click();
+    await expect(mobileResizeEditor).toHaveCount(0);
+    await expect(mobileActions.getByRole("link", { name: "Resize or edit draft", exact: true })).toBeFocused();
+    await mobileActions.getByRole("link", { name: "Resize or edit draft", exact: true }).click();
+    await mobileResizeEditor.getByLabel("Ends", { exact: true }).fill("2032-03-29T11:15");
+    await mobileResizeEditor.getByRole("button", { name: "Update draft shift", exact: true }).click();
+    await expect(page).toHaveURL((url) => url.searchParams.get("saved") === "edited");
+    const mobileResizedShift = page.locator(`#roster-agenda-shift-${sourceId}`);
+    await expect(mobileResizedShift).toBeFocused();
+    expect(await sourceShift()).toMatchObject({
+      ends_at: "2032-03-29T11:15:00+00:00", is_published: false,
+    });
     await source.click();
     await expect(panel.getByRole("heading", { name: "Quick shift change" })).toBeFocused();
     expect((await panel.boundingBox()).width).toBeLessThanOrEqual(375);
