@@ -22,6 +22,7 @@ type ShiftEditorProps = {
   roleSuggestions: string[];
   initialValues: ShiftFormValues;
   shiftId?: string;
+  agendaDate?: string;
   expectedUpdatedAt?: string;
   cancelHref: string;
 };
@@ -173,8 +174,10 @@ export function ShiftEditorDrawer({ title, ...editorProps }: ShiftEditorProps & 
         const openerTarget = opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length
           ? opener : null;
         const agendaOpenerTarget = openerTarget?.closest('[aria-label="Roster agenda"]') ? openerTarget : null;
-        const agendaTarget = savedReturn && agendaOpenerTarget
-          ? document.getElementById(`roster-agenda-shift-${editorProps.shiftId}`) : null;
+        const agendaTarget = savedReturn && editorProps.agendaDate && editorProps.shiftId
+          ? document.getElementById(`roster-agenda-shift-${editorProps.shiftId}-${editorProps.agendaDate}`)
+            ?? document.querySelector<HTMLElement>(`[id^="roster-agenda-shift-${editorProps.shiftId}-"]`)
+          : null;
         const savedTarget = savedReturn
           ? agendaTarget?.getClientRects().length ? agendaTarget : document.getElementById(hash[1])
           : null;

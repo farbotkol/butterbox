@@ -92,6 +92,7 @@ type RosterPageProps = {
     ack_requirement?: string;
     edit?: string;
     edit_department?: string;
+    agenda_date?: string;
     return_department?: string;
     created?: string;
     offer?: string;
@@ -802,6 +803,8 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
     unavailableEmployee,
     roleSuggestions: roleSuggestions.map((role) => role.name),
     shiftId: editingShift?.id,
+    agendaDate: typeof params.agenda_date === "string" && scheduleDays.includes(params.agenda_date)
+      ? params.agenda_date : undefined,
     expectedUpdatedAt: editingShift?.updated_at,
     cancelHref: rosterViewHref(
       week, returnDepartment ?? selectedDepartment, collapsed, workspace.venue.id, selectedDay,
@@ -1232,7 +1235,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                         : "Open shift";
                       const shiftDate = getVenueDate(shift.starts_at, workspace.venue.timezone);
                       return (
-                        <li key={`${date}:${shift.id}`} id={`roster-agenda-shift-${shift.id}`} tabIndex={-1}
+                        <li key={`${date}:${shift.id}`} id={`roster-agenda-shift-${shift.id}-${date}`} tabIndex={-1}
                           className="min-w-0 rounded-lg border border-line bg-white p-3 focus:outline-2 focus:outline-ocean">
                           <p className="break-words text-sm font-semibold">
                             {shift.role_title} · {employeeName}
@@ -1262,7 +1265,8 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                               id: shift.id, departmentId: shift.department_id, employeeId: shift.employee_id,
                               date: shiftDate, updatedAt: shift.updated_at, isPublished: shift.is_published,
                               label: `${employeeName}, ${shift.role_title}, ${shiftDate} ${formatTime(shift.starts_at, workspace.venue.timezone)}`,
-                            }} resizeHref={shift.is_published ? undefined : shiftEditHref(shift.id, shift.department_id)} />
+                            }} resizeHref={shift.is_published ? undefined
+                              : `${shiftEditHref(shift.id, shift.department_id)}&agenda_date=${date}`} />
                           )}
                         </li>
                       );

@@ -2639,11 +2639,47 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     await mobileResizeEditor.getByLabel("Ends", { exact: true }).fill("2032-03-29T11:15");
     await mobileResizeEditor.getByRole("button", { name: "Update draft shift", exact: true }).click();
     await expect(page).toHaveURL((url) => url.searchParams.get("saved") === "edited");
-    const mobileResizedShift = page.locator(`#roster-agenda-shift-${sourceId}`);
+    const mobileResizedShift = page.locator(`#roster-agenda-shift-${sourceId}-2032-03-29`);
     await expect(mobileResizedShift).toBeFocused();
     expect(await sourceShift()).toMatchObject({
       ends_at: "2032-03-29T11:15:00+00:00", is_published: false,
     });
+    const overnightId = randomUUID();
+    expect((await admin.from("shifts").insert({
+      id: overnightId, business_id: businessId, venue_id: venueId, department_id: fohId,
+      employee_id: samId, role_title: "Overnight service",
+      starts_at: "2032-03-29T22:00:00Z", ends_at: "2032-03-30T02:00:00Z",
+      is_published: false, requires_acknowledgement: false,
+    })).error).toBeNull();
+    await page.reload();
+    const mondayOvernight = page.locator(`#roster-agenda-shift-${overnightId}-2032-03-29`);
+    const tuesdayOvernight = page.locator(`#roster-agenda-shift-${overnightId}-2032-03-30`);
+    await expect(mondayOvernight).toHaveCount(1);
+    await expect(tuesdayOvernight).toHaveCount(1);
+    const overnightActions = tuesdayOvernight.locator('details[aria-label^="Actions for"]');
+    await overnightActions.locator("summary").click();
+    await overnightActions.getByRole("link", { name: "Resize or edit draft", exact: true }).click();
+    const overnightEditor = page.getByRole("form", { name: "Edit draft shift", exact: true });
+    await overnightEditor.getByLabel("Ends", { exact: true }).fill("2032-03-30T02:15");
+    await overnightEditor.getByRole("button", { name: "Update draft shift", exact: true }).click();
+    await expect(page).toHaveURL((url) => url.searchParams.get("saved") === "edited");
+    await expect(tuesdayOvernight).toBeFocused();
+    expect((await admin.from("shifts").select("ends_at").eq("id", overnightId).single()).data?.ends_at)
+      .toBe("2032-03-30T02:15:00+00:00");
+
+    await overnightActions.locator("summary").click();
+    await overnightActions.getByRole("link", { name: "Resize or edit draft", exact: true }).click();
+    await overnightEditor.getByLabel("Starts", { exact: true }).fill("2032-03-31T01:00");
+    await overnightEditor.getByLabel("Ends", { exact: true }).fill("2032-03-31T03:00");
+    await overnightEditor.getByRole("button", { name: "Update draft shift", exact: true }).click();
+    await expect(page).toHaveURL((url) => url.searchParams.get("saved") === "edited");
+    await expect(tuesdayOvernight).toHaveCount(0);
+    await expect(page.locator(`#roster-agenda-shift-${overnightId}-2032-03-31`)).toBeFocused();
+    expect((await admin.from("shifts").select("starts_at, ends_at").eq("id", overnightId).single()).data)
+      .toMatchObject({
+        starts_at: "2032-03-31T01:00:00+00:00", ends_at: "2032-03-31T03:00:00+00:00",
+      });
+    expect((await admin.from("shifts").delete().eq("id", overnightId)).error).toBeNull();
     await source.click();
     await expect(panel.getByRole("heading", { name: "Quick shift change" })).toBeFocused();
     expect((await panel.boundingBox()).width).toBeLessThanOrEqual(375);
