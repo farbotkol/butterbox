@@ -2329,6 +2329,7 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     publishedId, outsideBusinessId, outsideVenueId, outsideDepartmentId, outsideEmployeeId] =
     Array.from({ length: 14 }, () => randomUUID());
   const roster = `/roster?business=${businessId}&venue=${venueId}&department=${fohId}&week=2032-03-29`;
+  const publishedRoster = `/roster?business=${businessId}&venue=${venueId}&department=${fohId}&week=2032-04-05`;
   async function sourceShift() {
     const result = await admin.from("shifts").select("id, employee_id, role_title, starts_at, updated_at, is_published, requires_acknowledgement")
       .eq("id", sourceId).single();
@@ -2385,7 +2386,7 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
         is_published: false, requires_acknowledgement: false },
       { id: publishedId, business_id: businessId, venue_id: venueId, department_id: fohId,
         employee_id: samId, role_title: "Published coverage",
-        starts_at: "2032-03-31T13:00:00Z", ends_at: "2032-03-31T15:00:00Z",
+        starts_at: "2032-04-07T13:00:00Z", ends_at: "2032-04-07T15:00:00Z",
         is_published: true, requires_acknowledgement: false },
     ])).error).toBeNull();
     expect((await admin.from("employee_availability_exceptions").insert({
@@ -2403,6 +2404,8 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     await expect(actionMenu.getByRole("button", { name: "Move or assign", exact: true })).toBeVisible();
     await expect(actionMenu.getByRole("button", { name: "Duplicate as draft", exact: true })).toBeVisible();
     await expect(actionMenu.getByRole("link", { name: "Resize or edit draft", exact: true })).toBeVisible();
+    await page.goto(publishedRoster);
+    await ensureRosterToolsOpen(page);
     const publishedMenu = page.locator(`#roster-shift-${publishedId}`)
       .locator('details[aria-label^="Actions for"]');
     await publishedMenu.locator("summary").click();
@@ -2416,6 +2419,8 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     await expect(publishedDuplicateProposal).toHaveCount(0);
     await expect(page.locator(`#roster-shift-${publishedId}`)).toBeVisible();
     await expect(page.locator(`#roster-shift-${publishedId}`).getByText("Published", { exact: true })).toBeVisible();
+    await page.goto(roster);
+    await ensureRosterToolsOpen(page);
     const unchangedSource = await sourceShift();
     await actionMenu.getByRole("button", { name: "Move or assign", exact: true }).click();
     const cancelledChange = page.getByRole("dialog", { name: "Quick shift change" });
