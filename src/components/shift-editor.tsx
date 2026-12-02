@@ -170,16 +170,16 @@ export function ShiftEditorDrawer({ title, ...editorProps }: ShiftEditorProps & 
         const saved = url.searchParams.get("saved");
         const hash = /^#(roster-shift-[0-9a-f-]{36})$/i.exec(url.hash);
         const savedReturn = (saved === "1" || saved === "edited") && hash;
-        const agendaTarget = savedReturn
+        const openerTarget = opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length
+          ? opener : null;
+        const agendaOpenerTarget = openerTarget?.closest('[aria-label="Roster agenda"]') ? openerTarget : null;
+        const agendaTarget = savedReturn && agendaOpenerTarget
           ? document.getElementById(`roster-agenda-shift-${editorProps.shiftId}`) : null;
         const savedTarget = savedReturn
           ? agendaTarget?.getClientRects().length ? agendaTarget : document.getElementById(hash[1])
           : null;
         const editedShiftTarget = editorProps.shiftId
           ? document.getElementById(`roster-shift-${editorProps.shiftId}`) : null;
-        const openerTarget = opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length
-          ? opener : null;
-        const agendaOpenerTarget = openerTarget?.closest('[aria-label="Roster agenda"]') ? openerTarget : null;
         const target = savedReturn ? savedTarget ?? editedShiftTarget : agendaOpenerTarget ?? editedShiftTarget;
         const collapsedControl = target?.closest("tbody")?.querySelector<HTMLElement>('button[aria-expanded="false"]');
         const destination = target?.getClientRects().length ? target
