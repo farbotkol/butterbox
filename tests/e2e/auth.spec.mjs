@@ -5335,6 +5335,8 @@ test("venue planning weeks remain scoped, prospective and accessible on mobile",
 
     await page.goto(planning);
     await expect(page.getByRole("heading", { name: "Venue planning view" })).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/roster");
+    expect(new URL(page.url()).searchParams.get("lens")).toBe("planning");
     await expect(page.getByText("Planning starts on Sunday.")).toBeVisible();
     await expect(page.getByRole("region", { name: "Shifts for 2032-03-21" })).toContainText("Published service");
     await expect(page.getByRole("region", { name: "Shifts for 2032-03-22" })).toContainText("Draft service");
@@ -5347,6 +5349,50 @@ test("venue planning weeks remain scoped, prospective and accessible on mobile",
     await expect(page.getByText("2032-03-28 to 2032-04-03")).toBeVisible();
     await page.getByRole("link", { name: "Previous planning period" }).click();
     await expect(page.getByText("2032-03-21 to 2032-03-27")).toBeVisible();
+
+    const sharedRoster = `/roster?business=${businessId}&venue=${venueId}&week=2032-03-15&department=all&collapsed=${fohId}&collapsed=${bohId}&q=Planning%20worker&day=2032-03-21`;
+    const beforeLensChanges = await admin.from("shifts")
+      .select("id, department_id, employee_id, starts_at, ends_at, is_published, updated_at")
+      .in("id", [publishedId, draftId, privateId]).order("id");
+    expect(beforeLensChanges.error).toBeNull();
+    await page.goto(sharedRoster);
+    await expect(page.getByRole("heading", { name: "Weekly roster" })).toBeVisible();
+    await page.getByRole("link", { name: "Planning", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Venue planning view" })).toBeVisible();
+    const planningUrl = new URL(page.url());
+    expect(planningUrl.pathname).toBe("/roster");
+    expect(planningUrl.searchParams.get("lens")).toBe("planning");
+    expect(planningUrl.searchParams.get("week")).toBe("2032-03-15");
+    expect(planningUrl.searchParams.get("day")).toBe("2032-03-21");
+    expect(planningUrl.searchParams.get("department")).toBe("all");
+    expect(planningUrl.searchParams.get("q")).toBe("Planning worker");
+    expect(planningUrl.searchParams.getAll("collapsed")).toEqual([fohId, bohId]);
+    await expect(page.getByText("Published service")).toBeVisible();
+    await expect(page.getByText("Draft service")).toBeVisible();
+    await expect(page.getByText("Kitchen private")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Add a shift", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Publish this department", exact: true })).toHaveCount(0);
+    await page.getByRole("link", { name: "Day", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Weekly roster" })).toBeVisible();
+    const returnedUrl = new URL(page.url());
+    expect(returnedUrl.pathname).toBe("/roster");
+    expect(returnedUrl.searchParams.has("lens")).toBe(false);
+    expect(returnedUrl.searchParams.get("week")).toBe("2032-03-15");
+    expect(returnedUrl.searchParams.get("day")).toBe("2032-03-21");
+    expect(returnedUrl.searchParams.get("department")).toBe("all");
+    expect(returnedUrl.searchParams.get("q")).toBe("Planning worker");
+    expect(returnedUrl.searchParams.getAll("collapsed")).toEqual([fohId, bohId]);
+    const afterLensChanges = await admin.from("shifts")
+      .select("id, department_id, employee_id, starts_at, ends_at, is_published, updated_at")
+      .in("id", [publishedId, draftId, privateId]).order("id");
+    expect(afterLensChanges.error).toBeNull();
+    expect(afterLensChanges.data).toEqual(beforeLensChanges.data);
+    await page.goto(`${sharedRoster}&q=invalid-duplicate`);
+    await expect(page.getByRole("alert").filter({ hasText: "Enter one team-member search" })).toBeVisible();
+    await expect(page.getByText("Published service")).toHaveCount(0);
+    await expect(page.getByText("Draft service")).toHaveCount(0);
+    await expect(page.getByText("Kitchen private")).toHaveCount(0);
+
     await page.getByRole("link", { name: "Operational week from 2032-03-15" }).click();
     await expect(page.getByRole("heading", { name: "Weekly roster" })).toBeVisible();
     await ensureRosterToolsOpen(page);
@@ -5381,7 +5427,7 @@ test("venue planning weeks remain scoped, prospective and accessible on mobile",
     const outside = await outsideContext.newPage();
     await signIn(outside, `planning-ui-outside-${suffix}@example.test`, password);
     await outside.goto(planning);
-    await expect(outside.getByRole("heading", { name: "Planning view unavailable" })).toBeVisible();
+    await expect(outside.getByRole("heading", { name: "Roster unavailable" })).toBeVisible();
     await expect(outside.getByText("Published service")).toHaveCount(0);
 
     await page.goto(settings);

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   collapsedRosterDepartments,
   matchesRosterSearch,
+  rosterPlanningLensHref,
   rosterSearchQuery,
   rosterShortcut,
   rosterViewHref,
@@ -55,4 +56,33 @@ test("roster navigation preserves the department and every collapsed group", () 
   assert.deepEqual(url.searchParams.getAll("collapsed"), ["foh", "boh"]);
   assert.equal(url.search, "?week=2032-03-15&venue=venue-a&department=all&collapsed=foh&collapsed=boh");
   assert.equal(new URL(rosterViewHref("2032-03-22", undefined, []), url).searchParams.has("department"), false);
+});
+
+test("Planning is a same-route lens and retains the operational week and roster filters", () => {
+  const href = rosterPlanningLensHref(
+    "2032-03-15", "all", ["foh", "boh"], "venue-a", "business-a",
+    "2032-03-21", "Synthetic", "2032-03-21",
+  );
+  const url = new URL(href, "https://example.test");
+  assert.equal(url.pathname, "/roster");
+  assert.equal(url.searchParams.get("lens"), "planning");
+  assert.equal(url.searchParams.get("date"), "2032-03-21");
+  assert.equal(url.searchParams.get("week"), "2032-03-15");
+  assert.equal(url.searchParams.get("venue"), "venue-a");
+  assert.equal(url.searchParams.get("business"), "business-a");
+  assert.equal(url.searchParams.get("department"), "all");
+  assert.equal(url.searchParams.get("q"), "Synthetic");
+  assert.equal(url.searchParams.get("day"), "2032-03-21");
+  assert.deepEqual(url.searchParams.getAll("collapsed"), ["foh", "boh"]);
+
+  const returned = new URL(rosterViewHref(
+    url.searchParams.get("week"), url.searchParams.get("department"),
+    url.searchParams.getAll("collapsed"), url.searchParams.get("venue"),
+    url.searchParams.get("q"), url.searchParams.get("business"), url.searchParams.get("day"),
+  ), "https://example.test");
+  assert.equal(returned.pathname, url.pathname);
+  assert.equal(returned.searchParams.has("lens"), false);
+  assert.equal(returned.searchParams.get("week"), "2032-03-15");
+  assert.equal(returned.searchParams.get("day"), "2032-03-21");
+  assert.equal(returned.searchParams.get("q"), "Synthetic");
 });

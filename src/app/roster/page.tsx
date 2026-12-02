@@ -23,6 +23,8 @@ import {
 import { AppShell } from "@/components/app-shell";
 import { helpHref } from "@/lib/help";
 import { CopyRosterForm } from "@/components/copy-roster-form";
+import { RosterLensNavigation } from "@/components/roster-lens-navigation";
+import { RosterPlanningLens } from "@/components/roster-planning-lens";
 import {
   QuickShiftActionMenu, QuickShiftDropTarget, QuickShiftHandle, RosterQuickChangeProvider,
   type QuickShiftWorker,
@@ -42,7 +44,8 @@ import { groupRosterEmployees } from "@/lib/roster-groups";
 import { rosterOverlapConflicts } from "@/lib/roster-overlap-conflicts";
 import { parseRosterPublicationMode, parseRosterReviews } from "@/lib/roster-review";
 import {
-  collapsedRosterDepartments, matchesRosterSearch, rosterCreateShiftHref, rosterSearchQuery,
+  collapsedRosterDepartments, matchesRosterSearch, rosterCreateShiftHref, rosterPlanningLensHref,
+  rosterSearchQuery,
   rosterViewHref as buildRosterViewHref, toggleRosterDepartment,
 } from "@/lib/roster-view";
 import { rosterDayTimeline } from "@/lib/roster-timetable";
@@ -99,6 +102,8 @@ type RosterPageProps = {
     review?: string;
     q?: string | string[];
     day?: string;
+    lens?: string;
+    date?: string;
     create_date?: string;
     create_start?: string;
     create_department?: string;
@@ -437,6 +442,21 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
     week: string, department: string | undefined, collapsed: readonly string[], venue?: string, day?: string,
   ) => buildRosterViewHref(week, department, collapsed, venue, search ?? "", workspace.business.id, day);
   const week = getWeekStart(params.week, workspace.venue.timezone);
+  const days = Array.from({ length: 7 }, (_, index) => addDays(week, index));
+  const selectedDay = typeof params.day === "string" && days.includes(params.day) ? params.day : undefined;
+  if (params.lens === "planning") {
+    return (
+      <RosterPlanningLens
+        workspace={workspace}
+        week={week}
+        date={params.date}
+        day={selectedDay}
+        department={params.department}
+        collapsed={params.collapsed}
+        query={search}
+      />
+    );
+  }
   const weekEnd = addDays(week, 7);
   const startAt = localMidnightAsUtc(week, workspace.venue.timezone);
   const endAt = localMidnightAsUtc(weekEnd, workspace.venue.timezone);
@@ -605,8 +625,6 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
   const agendaShifts = visibleShifts.filter((shift) =>
     !shift.employee_id || matchingEmployeeIds.has(shift.employee_id),
   );
-  const days = Array.from({ length: 7 }, (_, index) => addDays(week, index));
-  const selectedDay = typeof params.day === "string" && days.includes(params.day) ? params.day : undefined;
   const scheduleDays = selectedDay ? [selectedDay] : days;
   const scheduleShifts = visibleShifts.filter((shift) =>
     scheduleDays.includes(getVenueDate(shift.starts_at, workspace.venue.timezone)),
@@ -841,7 +859,8 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
           <div className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-line bg-white p-1.5">
             <Link
               id="roster-previous-week"
-              href={rosterViewHref(previousWeek, filterDepartment, collapsed, workspace.venue.id)}
+              href={rosterViewHref(previousWeek, filterDepartment, collapsed, workspace.venue.id,
+                selectedDay ? addDays(selectedDay, -7) : undefined)}
               aria-label="Previous week"
               className="rounded-lg p-2 text-muted hover:bg-soft-sea"
             >
@@ -852,7 +871,8 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
             </div>
             <Link
               id="roster-next-week"
-              href={rosterViewHref(nextWeek, filterDepartment, collapsed, workspace.venue.id)}
+              href={rosterViewHref(nextWeek, filterDepartment, collapsed, workspace.venue.id,
+                selectedDay ? addDays(selectedDay, 7) : undefined)}
               aria-label="Next week"
               className="rounded-lg p-2 text-muted hover:bg-soft-sea"
             >
@@ -941,6 +961,11 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
        </button>
       </form>
 
+      <RosterLensNavigation active={selectedDay ? "day" : "week"} week={week}
+        venue={workspace.venue.id} business={workspace.business.id}
+        department={filterDepartment} collapsed={collapsed} query={search ?? ""}
+        day={selectedDay} planningDate={selectedDay ?? week} />
+
       <details id="roster-tools" open={Boolean(params.q !== undefined || search || params.error || params.saved || params.deleted ||
         params.published || params.copied || params.ack_requirement ||
         params.offer || params.review)}
@@ -951,9 +976,10 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
         <div className="space-y-3 border-t border-line p-3">
           <p className="text-sm text-muted">
             This editing and publication roster uses Monday–Sunday operational weeks.{" "}
-            <Link href={`/roster/planning?${new URLSearchParams({
-              business: workspace.business.id, venue: workspace.venue.id, date: week,
-            })}`} className="font-semibold text-ocean underline">
+            <Link href={rosterPlanningLensHref(
+              week, filterDepartment, collapsed, workspace.venue.id, workspace.business.id,
+              selectedDay ?? week, search ?? "", selectedDay,
+            )} className="font-semibold text-ocean underline">
               Open venue planning view
             </Link>
           </p>

@@ -32,6 +32,24 @@ export function rosterViewHref(
   return `/roster?${params.toString()}`;
 }
 
+export function rosterPlanningLensHref(
+  week: string,
+  department: string | undefined,
+  collapsed: readonly string[],
+  venue: string,
+  business: string,
+  date: string,
+  query?: string,
+  day?: string,
+): string {
+  const params = new URL(rosterViewHref(
+    week, department, collapsed, venue, query, business, day,
+  ), "https://butterbox.invalid").searchParams;
+  params.set("lens", "planning");
+  params.set("date", date);
+  return `/roster?${params.toString()}`;
+}
+
 export function rosterCreateShiftHref(
   week: string,
   department: string,
