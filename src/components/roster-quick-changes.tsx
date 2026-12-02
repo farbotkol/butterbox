@@ -4,6 +4,7 @@ import {
   createContext, useContext, useEffect, useRef, useState, useTransition,
   type DragEvent, type ReactNode,
 } from "react";
+import Link from "next/link";
 import {
   applyQuickChangeAction, previewQuickChangeAction, undoQuickChangeAction,
 } from "@/app/roster/quick-change-actions";
@@ -40,7 +41,11 @@ type QuickChangeContextValue = {
   busy: boolean;
   beginDrag: (source: QuickShiftSource) => void;
   endDrag: () => void;
-  open: (source: QuickShiftSource, target?: { date: string; employeeId: string }) => void;
+  open: (
+    source: QuickShiftSource,
+    target?: { date: string; employeeId: string },
+    operation?: QuickChangeOperation,
+  ) => void;
 };
 
 const QuickChangeContext = createContext<QuickChangeContextValue | null>(null);
@@ -99,7 +104,11 @@ export function RosterQuickChangeProvider({
     });
   }
 
-  function open(source: QuickShiftSource, target?: { date: string; employeeId: string }) {
+  function open(
+    source: QuickShiftSource,
+    target?: { date: string; employeeId: string },
+    operation?: QuickChangeOperation,
+  ) {
     if (pending || uncertain) return;
     const currentWorkerEligible = workers.some((worker) =>
       worker.id === source.employeeId && worker.departmentId === source.departmentId);
@@ -107,7 +116,7 @@ export function RosterQuickChangeProvider({
       source,
       targetDate: target?.date ?? source.date,
       targetEmployeeId: target?.employeeId ?? (currentWorkerEligible ? source.employeeId : null),
-      operation: source.isPublished ? "duplicate" : "move",
+      operation: operation ?? (source.isPublished ? "duplicate" : "move"),
       requestId: crypto.randomUUID(),
     };
     setDragging(null);
@@ -359,6 +368,41 @@ export function QuickShiftHandle({ source }: { source: QuickShiftSource }) {
       className="min-h-11 rounded border border-ocean/25 bg-white px-2 text-[10px] font-semibold text-ocean hover:bg-soft-sea focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ocean disabled:opacity-60">
       Move or duplicate
     </button>
+  );
+}
+
+export function QuickShiftActionMenu({
+  source, resizeHref,
+}: {
+  source: QuickShiftSource;
+  resizeHref?: string;
+}) {
+  const context = useQuickChange();
+  return (
+    <details aria-label={`Actions for ${source.label}`} className="mt-1 rounded border border-line bg-white">
+      <summary className="min-h-11 cursor-pointer px-2 py-2 text-xs font-semibold text-ocean focus-visible:outline-2 focus-visible:outline-ocean">
+        Shift actions
+      </summary>
+      <div className="grid gap-1 px-2 pb-2">
+        {!source.isPublished && (
+          <button type="button" disabled={context.busy} onClick={() => context.open(source, undefined, "move")}
+            className="min-h-11 rounded px-2 text-left text-xs font-semibold text-ocean hover:bg-cloud focus-visible:outline-2 focus-visible:outline-ocean disabled:opacity-60">
+            Move or assign
+          </button>
+        )}
+        <button type="button" disabled={context.busy}
+          onClick={() => context.open(source, undefined, "duplicate")}
+          className="min-h-11 rounded px-2 text-left text-xs font-semibold text-ocean hover:bg-cloud focus-visible:outline-2 focus-visible:outline-ocean disabled:opacity-60">
+          Duplicate as draft
+        </button>
+        {!source.isPublished && resizeHref && (
+          <Link href={resizeHref} scroll={false}
+            className="flex min-h-11 items-center rounded px-2 text-xs font-semibold text-ocean hover:bg-cloud focus-visible:outline-2 focus-visible:outline-ocean">
+            Resize or edit draft
+          </Link>
+        )}
+      </div>
+    </details>
   );
 }
 
