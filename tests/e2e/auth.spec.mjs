@@ -2627,7 +2627,7 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     await expect(mobileChange.getByRole("heading", { name: "Quick shift change", exact: true })).toBeFocused();
     await mobileChange.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(mobileChange).toHaveCount(0);
-    await expect(mobileActions.locator("summary")).toBeFocused();
+    await expect(mobileActions.getByRole("button", { name: "Move or assign", exact: true })).toBeFocused();
     expect(await sourceShift()).toEqual(unchangedMobileSource);
     await source.click();
     await expect(panel.getByRole("heading", { name: "Quick shift change" })).toBeFocused();
