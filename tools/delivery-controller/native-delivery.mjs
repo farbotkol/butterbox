@@ -207,9 +207,71 @@ async function ready(pr) {
   }}),()=>gh('/pulls/'+pr.number));
 }
 
-async function pullMeta(pr) {
+// Only explicit, thread-specific evidence from the latest exact-head independent
+// Copilot review qualifies. An old line or a generic approval is not a verdict.
+export function reviewThreadDecision(thread, reviews, pr) {
+  if (thread.isResolved === true) return 'resolved';
+  const comments = thread.comments;
+  if (!thread.id || !comments || !Array.isArray(comments.nodes) ||
+      comments.totalCount !== comments.nodes.length || !comments.nodes.length ||
+      typeof thread.isOutdated !== 'boolean' || thread.isResolved !== false) return 'uncertain';
+  const original = comments.nodes[0];
+  const trusted = c => c.author?.login === 'copilot-pull-request-reviewer' ||
+    c.author?.login === 'copilot-pull-request-reviewer[bot]';
+  const coding = c => ['copilot-swe-agent','copilot-swe-agent[bot]'].includes(c.author?.login);
+  if (!trusted(original) || comments.nodes.some(c => !trusted(c) && !coding(c))) return 'human';
+  if (!original.isCopilotCodeReview || !original.url || !original.createdAt ||
+      !original.originalCommit?.oid || !original.body) return 'uncertain';
+  const url = original.url;
+  const prefix = 'https://github.com/' + repo + '/pull/' + pr.number + '#discussion_r';
+  if (!url.startsWith(prefix) || !/^\d+$/.test(url.slice(prefix.length))) return 'uncertain';
+  const latest = reviews.filter(r => r.commit_id === pr.head.sha &&
+    r.user?.id === reviewer && r.user?.id !== pr.user.id &&
+    r.user?.id !== coder && ['COMMENTED','APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(r.state))
+    .sort((a,b) => b.id-a.id)[0];
+  if (!latest || !['COMMENTED','APPROVED'].includes(latest.state) ||
+      !Number.isFinite(Date.parse(latest.submitted_at)) ||
+      !Number.isFinite(Date.parse(original.createdAt))) return 'uncertain';
+  // Inline findings can be created in the same second as their review.
+  if (!thread.isOutdated && original.originalCommit.oid === pr.head.sha) return 'actionable';
+  if (Date.parse(latest.submitted_at) <= Date.parse(original.createdAt)) return 'uncertain';
+  const body = latest.body ?? '';
+  const sections = [...body.matchAll(/<details(?: open)?\s*>\s*<summary><strong>([^<]+)<\/strong><\/summary>([\s\S]*?)<\/details>/g)];
+  const link = '](' + url + ')';
+  const occurrences = sections.filter(x => x[2].includes(link));
+  const explicitlyResolved = occurrences.length === 1 &&
+    /^\d+ resolved since last review$/.test(occurrences[0][1]) &&
+    body.split(link).length === 2;
+  if (thread.isOutdated && original.originalCommit.oid !== pr.head.sha &&
+      explicitlyResolved && /^<!-- ccr-overview-v2 -->[^\S\n]*\n\s*### 🟢 Approval recommended[^\S\n]*\n/.test(body) &&
+      body.includes('There are no active review issues') &&
+      !blockingReview(reviews)) return 'verified';
+  // A fresh finding still merits the ordinary coding repair. Old findings that
+  // a reviewer merely lists as open are not proof of either a defect or a fix.
+  if (!thread.isOutdated || occurrences.some(x =>
+      /^\d+ open issues?$/.test(x[1]) &&
+      x[2].split('\n').some(line => line.includes(link) && / · New\s*$/.test(line)))) return 'actionable';
+  return 'uncertain';
+}
+
+export async function resolveVerifiedThread(pr, id, { refresh, mutate, read }) {
+  const before = await refresh();
+  const thread = before.threads.find(t => t.id === id);
+  if (!before.eligible || !thread || reviewThreadDecision(thread,before.reviews,pr) !== 'verified')
+    throw new Error('Review resolution evidence changed; retain thread');
+  const result = await mutate(id);
+  const resolved = result?.data?.resolveReviewThread?.thread;
+  if (result?.errors?.length || resolved?.id !== id || resolved?.isResolved !== true)
+    throw new Error('Review thread resolution not confirmed');
+  const after = await read();
+  if (after.headRefOid !== pr.head.sha ||
+      !after.reviewThreads.nodes.some(t => t.id === id && t.isResolved === true))
+    throw new Error('Review thread readback not confirmed on expected head');
+}
+
+async function pullMeta(pr, detailed = false) {
   const result = await request('/graphql', { method: 'POST', body: {
-    query: 'query($n:Int!){repository(owner:"farbotkol",name:"butterbox"){pullRequest(number:$n){headRefOid reviewDecision closingIssuesReferences(first:20){totalCount nodes{number repository{nameWithOwner}}} reviewThreads(first:100){totalCount nodes{isResolved}}}}}',
+    query: 'query($n:Int!){repository(owner:"farbotkol",name:"butterbox"){pullRequest(number:$n){headRefOid reviewDecision closingIssuesReferences(first:20){totalCount nodes{number repository{nameWithOwner}}} reviewThreads(first:100){totalCount nodes{id isResolved isOutdated ' + (detailed ? 'path line originalLine comments(first:30){totalCount nodes{id url body createdAt isCopilotCodeReview author{login} originalCommit{oid}}}' : '') + '}}}}}',
     variables: { n: pr.number },
   }});
   const meta = result.data?.repository?.pullRequest;
@@ -218,6 +280,37 @@ async function pullMeta(pr) {
     meta.reviewThreads?.totalCount !== meta.reviewThreads?.nodes?.length)
     throw new Error('PR links, reviews or head changed; retry next cycle');
   return meta;
+}
+
+async function reconciliationSnapshot(pr) {
+  const fresh = await verifyFresh(pr);
+  const checks = await gh('/commits/' + pr.head.sha + '/check-runs?filter=latest&per_page=100');
+  const reviews = await paged('/pulls/' + pr.number + '/reviews');
+  const meta = await pullMeta(pr,true);
+  return { reviews, threads: meta.reviewThreads.nodes,
+    eligible: fresh.draft === false && fresh.mergeable === true &&
+      fresh.base.sha === pr.base.sha && checksRequired.every(n => checkState(checks,n,pr.head.sha) === 'success') &&
+      independentReview(reviews,pr) && !blockingReview(reviews) && meta.reviewDecision !== 'CHANGES_REQUESTED' };
+}
+
+// A bounded re-review request (not an @copilot coding instruction). The marker
+// is written by the existing workflow identity, before the request, to prevent
+// ambiguous API responses from causing repeated requests on the same head.
+async function requestThreadVerification(pr, ids) {
+  const marker = '<!-- butterbox-review-verification:' + pr.head.sha + ' -->';
+  const comments = await paged('/issues/' + pr.number + '/comments');
+  if (comments.some(c => c.user?.id === 41898282 && c.body?.startsWith(marker))) {
+    console.log('REVIEW_THREAD_VERIFICATION_REQUIRED PR #' + pr.number + ' head ' + pr.head.sha + ' manual verification needed if re-review provides no explicit evidence');
+    return false;
+  }
+  const fresh = await verifyFresh(pr);
+  if (fresh.base.sha !== pr.base.sha) return false;
+  if (fresh.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]')) return false;
+  const saved = await gh('/issues/' + pr.number + '/comments','POST',{body:marker+'\nIndependent re-review requested: verify each outstanding automated review finding on this head and explicitly identify resolved findings. Threads: '+ids.join(', ')});
+  if (saved?.user?.id !== 41898282 || !saved.body?.startsWith(marker)) throw new Error('Review verification reservation not confirmed');
+  await verifyFresh(pr);
+  await gh('/pulls/'+pr.number+'/requested_reviewers','POST',{reviewers:['copilot-pull-request-reviewer[bot]']},auth.user);
+  return true;
 }
 
 async function approved(issue) {
@@ -294,7 +387,7 @@ async function advance(pr, issue) {
     return false;
   }
   const reviews = await paged(path + '/reviews');
-  const meta = await pullMeta(pr);
+  const meta = await pullMeta(pr,true);
   const refs = meta.closingIssuesReferences.nodes;
   if (refs.length !== 1 || refs[0].number !== issue.number || refs[0].repository.nameWithOwner !== repo)
     throw new Error('PR must close exactly its authorized issue');
@@ -304,9 +397,46 @@ async function advance(pr, issue) {
     console.log('PR #' + pr.number + ' waiting for native code review on ' + head);
     return false;
   }
-  if (blockingReview(reviews) || meta.reviewDecision === 'CHANGES_REQUESTED' || meta.reviewThreads.nodes.some(t => !t.isResolved)) {
+  if (blockingReview(reviews) || meta.reviewDecision === 'CHANGES_REQUESTED') {
     return followup(pr,issue,runs,'review','Address actionable blocking review findings. Do not dismiss reviews or resolve unaddressed findings. Report unresolved blockers.');
-
+  }
+  const outstandingThreads = meta.reviewThreads.nodes.filter(t => !t.isResolved)
+    .map(t => ({id:t.id, decision:reviewThreadDecision(t,reviews,pr)}));
+  for (const t of outstandingThreads)
+    console.log('REVIEW_THREAD_'+t.decision.toUpperCase()+' PR #'+pr.number+' thread '+t.id+' head '+head);
+  if (outstandingThreads.some(t => t.decision === 'actionable'))
+    return followup(pr,issue,runs,'review','Address actionable blocking review findings. Do not dismiss reviews or resolve unaddressed findings. Report unresolved blockers.');
+  if (outstandingThreads.length) {
+    // Disarm native Agent Merge before any reconciliation operation, as it
+    // could otherwise start a competing writer after the inventory check.
+    const agentPath='/agents/repos/'+repo+'/pulls/'+pr.number+'/agent-merge';
+    if(await request(agentPath,{token:auth.user,missing:true})!==null) {
+      await verifyFresh(pr);
+      await request(agentPath,{method:'DELETE',token:auth.user});
+      if(await request(agentPath,{token:auth.user,missing:true})!==null) throw new Error('Agent Merge disarm unconfirmed');
+      return true;
+    }
+    const verified = outstandingThreads.find(t => t.decision === 'verified');
+    if (verified) {
+      try {
+        await resolveVerifiedThread(pr,verified.id,{
+          refresh:()=>reconciliationSnapshot(pr),
+          mutate:id=>request('/graphql',{method:'POST',body:{
+            query:'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}',
+            variables:{id}
+          }}),
+          read:()=>pullMeta(pr,true)
+        });
+        console.log('REVIEW_THREAD_RESOLVED PR #'+pr.number+' thread '+verified.id+' head '+head);
+      } catch (error) {
+        console.log('REVIEW_THREAD_RESOLUTION_FAILED PR #'+pr.number+' thread '+verified.id+' head '+head);
+        throw error;
+      }
+      return true; // Re-evaluate all existing merge gates on the next cycle.
+    }
+    const uncertain = outstandingThreads.filter(t => t.decision === 'uncertain');
+    if (uncertain.length) return requestThreadVerification(pr,uncertain.map(t=>t.id));
+    return false; // Human conversations require human disposition.
   }
   const agentPath='/agents/repos/'+repo+'/pulls/'+pr.number+'/agent-merge';
   if(await request(agentPath,{token:auth.user,missing:true})!==null) {
