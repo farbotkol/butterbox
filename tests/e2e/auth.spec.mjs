@@ -2421,6 +2421,7 @@ test("quick roster changes preview drag targets, support keyboard and undo on mo
     await expect(page.locator(`#roster-shift-${publishedId}`).getByText("Published", { exact: true })).toBeVisible();
     await page.goto(roster);
     await ensureRosterToolsOpen(page);
+    await actionMenu.locator("summary").click();
     const unchangedSource = await sourceShift();
     await actionMenu.getByRole("button", { name: "Move or assign", exact: true }).click();
     const cancelledChange = page.getByRole("dialog", { name: "Quick shift change" });
