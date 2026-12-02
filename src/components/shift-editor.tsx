@@ -1,22 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { saveShiftAction } from "@/app/actions";
-import { FeedbackNotice, FieldError, PendingButton } from "@/components/feedback";
+import { FeedbackNotice, FieldError, FocusManagedDrawer, PendingButton } from "@/components/feedback";
 import type { ShiftFormState, ShiftFormValues } from "@/lib/shift-form";
 
 type EmployeeOption = { id: string; name: string; role_title: string };
 type ShiftEditorProps = {
+  businessId: string;
   week: string;
   venueId: string;
   departmentId: string;
+  returnDepartment: string;
+  day?: string;
+  search?: string;
   collapsed: string[];
   employees: EmployeeOption[];
   unavailableEmployee?: EmployeeOption;
   roleSuggestions: string[];
   initialValues: ShiftFormValues;
   shiftId?: string;
+  expectedUpdatedAt?: string;
   cancelHref: string;
 };
 
@@ -24,34 +30,54 @@ const initialState: ShiftFormState = { errors: {} };
 const inputClass = "mt-1.5 block w-full min-w-0 rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-ocean";
 
 export function ShiftEditor({
+  businessId,
   week,
   venueId,
   departmentId,
+  returnDepartment,
+  day,
+  search,
   collapsed,
   employees,
   unavailableEmployee,
   roleSuggestions,
   initialValues,
   shiftId,
+  expectedUpdatedAt,
   cancelHref,
 }: ShiftEditorProps) {
   const [state, action] = useActionState(saveShiftAction, initialState);
   const [values, setValues] = useState(state.values ?? initialValues);
+  const formRef = useRef<HTMLFormElement>(null);
+  const formErrorRef = useRef<HTMLParagraphElement>(null);
   const setField = (field: keyof ShiftFormValues, value: string) =>
     setValues((current) => ({ ...current, [field]: value }));
 
-  // A resolved server action otherwise resets the form even when it returns errors.
+  useEffect(() => {
+    if (state.errors.form) {
+      formErrorRef.current?.focus();
+    } else if (Object.keys(state.errors).length > 0) {
+      formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+    }
+  }, [state.errors]);
+
   return (
-    <form id="shift-editor" action={action} noValidate aria-label={shiftId ? "Edit draft shift" : "Add draft shift"}
+    <form ref={formRef} id="shift-editor" action={action} noValidate aria-label={shiftId ? "Edit draft shift" : "Add draft shift"}
       onReset={(event) => event.preventDefault()}
       className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+      <input name="business_id" type="hidden" value={businessId} />
       <input name="week" type="hidden" value={week} />
       <input name="venue_id" type="hidden" value={venueId} />
       <input name="department_id" type="hidden" value={departmentId} />
       {shiftId && <input name="shift_id" type="hidden" value={shiftId} />}
+      {expectedUpdatedAt && <input name="expected_updated_at" type="hidden" value={expectedUpdatedAt} />}
+      <input name="return_department" type="hidden" value={returnDepartment} />
+      {day && <input name="day" type="hidden" value={day} />}
+      {search && <input name="q" type="hidden" value={search} />}
       {collapsed.map((id) => <input key={id} name="collapsed" type="hidden" value={id} />)}
       {state.errors.form && (
-        <FeedbackNotice kind="error" className="px-3 py-2 text-sm sm:col-span-2 xl:col-span-6">
+        <FeedbackNotice kind="error" focusRef={formErrorRef} tabIndex={-1}
+          className="px-3 py-2 text-sm sm:col-span-2 xl:col-span-6">
           {state.errors.form}
         </FeedbackNotice>
       )}
@@ -122,12 +148,49 @@ export function ShiftEditor({
         <FieldError id="shift-break-error" className="mt-1">{state.errors.break}</FieldError>
       </div>
       <div className="flex items-end gap-2">
-        {shiftId && <Link href={cancelHref} className="rounded-lg border border-line px-3 py-2.5 text-sm font-semibold">Cancel</Link>}
+        {shiftId && <Link href={cancelHref} scroll={false}
+          className="rounded-lg border border-line px-3 py-2.5 text-sm font-semibold">Cancel</Link>}
         <PendingButton className="w-full rounded-lg bg-ocean px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-ocean/90 disabled:opacity-60"
           type="submit" pendingLabel="Saving...">
           {shiftId ? "Update draft shift" : "Save draft shift"}
         </PendingButton>
       </div>
     </form>
+  );
+}
+
+export function ShiftEditorDrawer({ title, ...editorProps }: ShiftEditorProps & { title: string }) {
+  const router = useRouter();
+
+  return (
+    <FocusManagedDrawer labelledBy="shift-editor-drawer-heading"
+      onClose={() => router.replace(editorProps.cancelHref, { scroll: false })}
+      restoreFocus={(opener) => {
+        const url = new URL(window.location.href);
+        const saved = url.searchParams.get("saved");
+        const hash = /^#(roster-shift-[0-9a-f-]{36})$/i.exec(url.hash);
+        const savedTarget = (saved === "1" || saved === "edited") && hash
+          ? document.getElementById(hash[1]) : null;
+        const editedShiftTarget = editorProps.shiftId
+          ? document.getElementById(`roster-shift-${editorProps.shiftId}`) : null;
+        const target = savedTarget ?? editedShiftTarget;
+        const collapsedControl = target?.closest("tbody")?.querySelector<HTMLElement>('button[aria-expanded="false"]');
+        const destination = target?.getClientRects().length ? target
+          : collapsedControl ?? (opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length
+            ? opener : document.getElementById("roster-heading"));
+        destination?.focus({ preventScroll: true });
+      }}>
+      <div className="flex items-start justify-between gap-4">
+        <h2 id="shift-editor-drawer-heading" data-drawer-initial-focus tabIndex={-1}
+          className="text-lg font-semibold focus:outline-2 focus:outline-ocean">
+          {title}
+        </h2>
+        <Link href={editorProps.cancelHref} scroll={false}
+          className="inline-flex min-h-11 items-center rounded-lg border border-line px-3 text-sm font-semibold text-ocean">
+          Close
+        </Link>
+      </div>
+      <ShiftEditor {...editorProps} />
+    </FocusManagedDrawer>
   );
 }

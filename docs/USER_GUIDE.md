@@ -472,10 +472,21 @@ accounts are provisioned by the operator.
   On a phone, **Roster agenda** lists shifts by venue-local day; the detailed
   timetable remains available below and can be narrowed with **Schedule view**.
   Managers with access to the selected department can use **Add a shift** to
-  open a draft editor for the selected day at 06:00, or Monday when viewing the
-  full week. Search, shortcuts, reviews, copy, publication and history controls
-  are grouped under **More roster tools**.
+  open a draft-shift drawer for the selected day at 06:00, or Monday when
+  viewing the full week. Selecting an empty timetable slot opens the same
+  drawer with its date, time and (in an assigned lane) team member prefilled.
+  Draft shift **Edit** controls also open the drawer. Search, shortcuts,
+  reviews, copy, publication and history controls are grouped under
+  **More roster tools**.
 - Create, edit or copy draft shifts, including unassigned shifts. The roster checks overlaps, availability and other configured conflicts.
+- The shift drawer keeps keyboard focus inside; **Escape**, **Close** and
+  **Cancel** return focus to the control that opened it. Invalid input keeps
+  the entered values and focuses the first error. Before a draft edit is saved,
+  its version is checked; if it changed while the drawer was open, no update is
+  made and the drawer asks you to reload. Successful saves retain the roster
+  week, department, selected day and search when they still apply to the saved
+  shift. A version check detects changes made before the save check; it cannot
+  prevent a simultaneous change between that check and the database update.
 - Use drag-and-drop or keyboard alternatives for supported **draft** shift moves and duplication, with preview and guarded undo. The quick-change drawer keeps keyboard focus inside; **Escape** and **Cancel** close it and return focus to the shift control that opened it. Published shifts and review snapshots have separate integrity controls.
 - Publish a roster explicitly; draft changes remain private until publication. Relevant staff receive in-app notices.
 - If roster approval is enabled, a distinct authorized reviewer can approve or reject a submitted roster snapshot. Rejection requires a reason, and approval rechecks current blockers.
@@ -485,20 +496,24 @@ accounts are provisioned by the operator.
 1. Open **Rostering** and select the department. In the detailed timetable,
    choose a day in **Schedule view** if you want a narrower view, then choose an
    empty **Add at 00:00**, **Add at 06:00**, **Add at 12:00** or **Add at 18:00**
-   slot in an eligible team-member lane. The date, time and team member are
-   prefilled. On a phone, use **Add a shift** to open a draft editor for the
-   selected day at 06:00, or Monday when viewing the full week. The suggested
-   end is four hours later.
+   slot in an eligible team-member lane. A draft-shift drawer opens with the
+   date, time and team member prefilled. On a phone, use **Add a shift** to open
+   the drawer for the selected day at 06:00, or Monday when viewing the full
+   week. The suggested end is four hours later.
 2. Review **Role**, **Team member**, **Starts**, **Ends** and **Break (mins)**.
    Change **Ends** to correct the time, then choose **Save draft shift**. The
    shift remains private while it is a draft. The slot shortcuts are coarse
    six-hour intervals and are hidden where they overlap a shift already shown
    in that lane. For another start time, an open shift or an overnight shift,
    open **More roster tools**, then expand **Add shift manually** and enter the
-   date and times there. If validation fails, the entered values remain; use
-   the field error to correct the input and save again.
+   date and times there. If validation fails, the entered values remain and
+   focus moves to the first field error; correct it and save again. **Close** or
+   **Escape** exits the drawer and returns focus to the cell or link that opened
+   it.
 3. Check the draft block and any conflict warnings. For a further correction,
-   choose the draft's edit control and **Update draft shift**. Choose
+   choose the draft's **Edit** control and **Update draft shift**. If another
+   manager changed the draft while the drawer was open, the save is rejected;
+   reload and review the current shift before trying again. Choose
    **Publish this department** to publish directly, or follow **Submit for
    review** and the separate authorized-reviewer process when approval is
    enabled. Publishing is explicit; ordinary editing does not move or resize
@@ -517,8 +532,8 @@ accounts are provisioned by the operator.
    conflict checks, copies or publication. On a phone, assigned shifts in
    **Roster agenda** follow the search while open shifts remain visible. Review
    the full selected department before publishing. The search stays with week,
-   department and collapse navigation, but can clear after a roster action
-   saves or publishes.
+   department and collapse navigation. Saving a draft retains it with the
+   roster context when the saved shift remains in that week.
 3. Open **More roster tools**. **Roster keyboard shortcuts** start off. Select
    **Enable roster shortcuts** to use **Alt+Shift+Left/Right** for the
    previous/next week and **Alt+Shift+F** to focus team-member search. They
@@ -546,8 +561,8 @@ trying again.
    grant access to other departments.
 2. From the timetable, choose a free **Add at 00:00**, **Add at 06:00**,
    **Add at 12:00** or **Add at 18:00** slot in a team-member/day lane. The
-   selected date, time and team member are prefilled; the suggested end is
-   four hours later. Review **Role**, **Team member**, **Starts**, **Ends** and
+   selected date, time and team member are prefilled in the draft-shift drawer;
+   the suggested end is four hours later. Review **Role**, **Team member**, **Starts**, **Ends** and
    **Break (mins)**, then choose **Save draft shift**. These six-hour slot
    shortcuts are hidden where they overlap a shift already shown in that lane.
    Open **More roster tools** to use **Add shift manually** for another time, an
