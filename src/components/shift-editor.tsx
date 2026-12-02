@@ -179,7 +179,8 @@ export function ShiftEditorDrawer({ title, ...editorProps }: ShiftEditorProps & 
           ? document.getElementById(`roster-shift-${editorProps.shiftId}`) : null;
         const openerTarget = opener instanceof HTMLElement && opener.isConnected && opener.getClientRects().length
           ? opener : null;
-        const target = savedReturn ? savedTarget ?? editedShiftTarget : openerTarget ?? editedShiftTarget;
+        const agendaOpenerTarget = openerTarget?.closest('[aria-label="Roster agenda"]') ? openerTarget : null;
+        const target = savedReturn ? savedTarget ?? editedShiftTarget : agendaOpenerTarget ?? editedShiftTarget;
         const collapsedControl = target?.closest("tbody")?.querySelector<HTMLElement>('button[aria-expanded="false"]');
         const destination = target?.getClientRects().length ? target
           : collapsedControl ?? openerTarget ?? document.getElementById("roster-heading");
