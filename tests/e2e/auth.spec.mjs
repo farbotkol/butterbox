@@ -12339,7 +12339,7 @@ test("showcase polish: branded role navigation and overflow-free owner, manager 
       const navigation = page.getByRole("navigation", { name: "Main navigation" });
       await expect(navigation).toBeVisible();
       await expect(page.getByRole("img", { name: "Butterbox" })).toBeVisible();
-      const menu = navigation.getByRole("button", { name: "Menu", exact: true });
+      const menu = navigation.getByRole("button", { name: journey.key === "worker" ? "Me" : "More", exact: true });
       const label = `${journey.key} ${journey.viewport.width}px`;
       if (journey.viewport.width < 768) {
         await expect(menu).toHaveAttribute("aria-expanded", "false");
