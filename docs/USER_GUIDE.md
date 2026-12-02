@@ -3,7 +3,7 @@
 **Audience:** Australian café and restaurant owners, venue managers, employees and payroll administrators.  
 **Status:** Living guide for functionality verified in the Main Roadmap branch; not a promise of production availability.  
 **Product:** Butterbox Systems — *Less admin. More good days.*
-**Guide version:** 1.15 — reviewed 2026-11-16 (gated demo-data onboarding and owner workflow; other sections retain their earlier review dates).
+**Guide version:** 1.16 — reviewed 2026-12-02 (role-specific responsive navigation; other sections retain their earlier review dates).
 
 > This guide is a functional overview, not a substitute for award interpretation, payroll/legal advice or a final production user acceptance walkthrough. Screen names and availability may change as the product evolves. Some features depend on role, venue and department permissions.
 
@@ -124,6 +124,11 @@ experiment, then have the operator reset before the next baseline review.
 
 ### Guided FOH or BOH manager review
 
+On phones, owners and managers can reach **Today**, **Roster** and **Time**
+directly from the bottom navigation. Choose **More** for the remaining
+role-appropriate destinations. At tablet widths the sidebar becomes an
+icon-only rail; link names remain available to assistive technology.
+
 1. Sign in as the corresponding department manager. Open **People**: there
    are seven fictional staff in that department, not all 14.
 2. Open **Rostering** at the supplied roster week. Review the department's
@@ -140,7 +145,9 @@ experiment, then have the operator reset before the next baseline review.
 ### Guided employee mobile review
 
 1. At a narrow mobile viewport, sign in with the supplied employee account.
-   In **Main navigation**, choose **Menu**, then open **My schedule**.
+   The bottom navigation provides **Today**, **Clock**, **Schedule**, **Inbox**
+   and **Me**. Choose **Schedule** to open **My schedule**. Choose **Me** for
+   **My availability**, **Rostering**, **Announcements** and **Help**.
    Open the supplied roster week and review **Next shift** and **Weekly
    schedule**. If the fixture is old, there may be no upcoming shift even
    though the selected historical week contains a published shift.
@@ -205,8 +212,10 @@ error instead of treating missing data as completion.
 - With more than one membership, use **Switch business**, then **Open** on
   **Choose a business** (`/choose-business`). A page/form opened for another
   business stays attached to that business; switching does not authorize it
-  for the new selection. If access was revoked, choose an available business
-  rather than changing URL IDs.
+  for the new selection. Switching clears the previous venue context and opens
+  the selected business's default workspace; each request still checks current
+  membership. If access was revoked, choose an available business rather than
+  changing URL IDs.
 - First-time owners use `/setup`: complete business/venue name, address and
   **Venue timezone**, then **Create workspace**. **Save progress** retains
   an incomplete setup. **Add a sample team** is available only in an explicitly
