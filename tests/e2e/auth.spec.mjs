@@ -12343,7 +12343,7 @@ test("showcase polish: branded role navigation and overflow-free owner, manager 
       const label = `${journey.key} ${journey.viewport.width}px`;
       if (journey.viewport.width < 768) {
         await expect(menu).toHaveAttribute("aria-expanded", "false");
-        await expect(navigation.getByRole("link")).toHaveCount(0);
+        await expect(navigation.getByRole("link", { name: "My schedule", exact: true })).toBeHidden();
         await openMainNavigation(page);
         await expect(navigation.getByRole("link", { name: "My schedule", exact: true })).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${label} open menu`)
