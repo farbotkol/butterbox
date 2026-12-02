@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  activeNavigationItem, helpNavigation, navigationGroups, navigationHref,
+  activeNavigationItem, helpNavigation, mobileNavigation, navigationGroups, navigationHref,
 } from "../src/lib/navigation.ts";
 
 const business = "a0000000-0000-4000-8000-000000000001";
@@ -32,6 +32,22 @@ test("employee, manager and administrator menus retain only relevant authorized 
   assert.deepEqual(admin[2].items.map((item) => item.label), ["Departments & roles"]);
   assert.deepEqual(admin[3].items.map((item) => item.label), ["Payroll"]);
   assert.deepEqual(labels(navigationGroups("unknown")), labels(navigationGroups("employee")));
+});
+
+test("mobile navigation prioritizes the role-specific workspace destinations", () => {
+  for (const role of ["owner", "admin", "general_manager", "foh_manager", "boh_manager", "department_manager"]) {
+    const tabs = mobileNavigation(role);
+    assert.deepEqual(tabs.map((tab) => tab.label), ["Today", "Roster", "Time", "More"]);
+    assert.deepEqual(tabs.map((tab) => tab.item?.href), ["/", "/roster", "/timesheets", undefined]);
+  }
+  const employeeTabs = mobileNavigation("employee");
+  assert.deepEqual(employeeTabs.map((tab) => tab.label), ["Today", "Clock", "Schedule", "Inbox", "Me"]);
+  assert.deepEqual(employeeTabs.map((tab) => tab.item?.href),
+    ["/", "/attendance", "/my-schedule", "/notifications", undefined]);
+  for (const { item } of employeeTabs) {
+    if (item) assert.equal(new URL(navigationHref(item, business, venue), "http://localhost")
+      .searchParams.get("venue"), venue);
+  }
 });
 
 test("active navigation chooses the most specific route and respects path boundaries", () => {

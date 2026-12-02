@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueIssue, dependenciesComplete, checkState, checksRequired, independentReview,
-  blockingReview, freshWork } from '../tools/delivery-controller/native-delivery.mjs';
+  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread, verificationDecision } from '../tools/delivery-controller/native-delivery.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40);
 const repoUrl = 'https://api.github.com/repos/farbotkol/butterbox';
@@ -65,4 +65,134 @@ test('an old assigned task remains assigned without blocking new unrelated work'
   assert.equal(freshWork([recent, stale], new Map(), now), 1);
   assert.equal(freshWork([recent, stale], new Map([[350, [{ updated_at: '2026-12-02T03:59:00Z' }]]]), now), 2);
   assert.equal(freshWork([stale], new Map(), now), 0);
+});
+
+const branchPR={number:385,head:{ref:'copilot/roster',sha:head}};
+const run=(overrides={})=>({id:1,event:'dynamic',name:'Running Copilot cloud agent',head_branch:branchPR.head.ref,
+  head_repository:{full_name:'farbotkol/butterbox'},actor:{id:198982749},status:'completed',conclusion:'success',
+  head_sha:other,created_at:'2026-12-02T01:00:00Z',updated_at:'2026-12-02T01:10:00Z',...overrides});
+test('historical native writer evidence survives a subsequent head; live or missing writers block',()=>{
+  assert.equal(writerState([run()],branchPR),'stopped');
+  assert.equal(writerState([run(),run({id:2,status:'in_progress'})],branchPR),'active');
+  assert.equal(writerState([],branchPR),'unknown');
+  assert.equal(writerState([run({head_branch:'copilot/unrelated'})],branchPR),'unknown');
+});
+test('overlapping roster scope is serialized; independent navigation scope may proceed',()=>{
+  assert.equal(scopeConflict(['src/app/roster'],['src/app/roster/page.tsx']),true);
+  assert.equal(scopeConflict(['src/app/roster','docs/USER_GUIDE.md'],['src/components/app-shell.tsx','docs/USER_GUIDE.md']),false);
+  assert.equal(scopeConflict([],['src/app/roster']),true);
+});
+test('native repair waits for activity, counts actual runs and limits attempts and elapsed time',()=>{
+  const now=Date.parse('2026-12-02T04:00:00Z'),limits={attempts:5,idle:3600000,window:21600000};
+  const native=run({name:'Agent Merge on PR #385'});
+  const request={user:{id:11307166},body:'<!-- butterbox-recovery:ci:'+head+':123 -->',created_at:'2026-12-02T02:00:00Z'};
+  const args={now,limits,head,comments:[],runs:[native]};
+  assert.equal(repairDecision(args),'request');
+  assert.equal(repairDecision({...args,runs:[run({status:'in_progress'})]}),'waiting');
+  assert.equal(repairDecision({...args,comments:[request]}),'unconfirmed');
+  assert.equal(repairDecision({...args,comments:[request],now:Date.parse('2026-12-02T02:10:00Z')}),'waiting');
+  assert.equal(repairDecision({...args,comments:[request],runs:[native,run({id:2,created_at:'2026-12-02T02:01:00Z',updated_at:'2026-12-02T03:30:00Z'})]}),'waiting');
+  assert.equal(repairDecision({...args,runs:Array.from({length:5},(_,id)=>({...native,id}))}),'exhausted');
+  assert.equal(repairDecision({...args,now:Date.parse('2026-12-02T08:00:00Z')}),'exhausted');
+});
+
+test('actual roster diff does not block implemented navigation merely because of broad scope hints',()=>{
+  const roster=effectivePaths(['src/components','src/app/globals.css','src/app/roster'],
+    ['src/components/roster-quick-changes.tsx','src/app/roster/page.tsx','tests/e2e/auth.spec.mjs']);
+  const navigation=effectivePaths(['src/components/app-shell.tsx','src/app/globals.css'],
+    ['src/components/app-shell.tsx','src/app/globals.css','tests/e2e/auth.spec.mjs']);
+  assert.equal(scopeConflict(roster,navigation),false);
+  assert.equal(scopeConflict(roster,effectivePaths(['src/app/roster','src/components'],[])),true);
+  assert.equal(scopeConflict(roster,['src/components/roster-quick-changes.tsx']),true);
+});
+test('live comment-triggered native run blocks another writer and counts completed repair',()=>{
+  const comment=run({id:2,name:'Addressing comment on PR #385',status:'in_progress'});
+  assert.equal(writerState([run(),comment],branchPR),'active');
+  const now=Date.parse('2026-12-02T04:00:00Z'),limits={attempts:5,idle:3600000,window:21600000};
+  const request={user:{id:11307166},body:'@copilot repair',created_at:'2026-12-02T02:00:00Z'};
+  const completed={...comment,status:'completed',created_at:'2026-12-02T02:01:00Z',updated_at:'2026-12-02T02:15:00Z'};
+  assert.equal(repairDecision({runs:[run(),completed],comments:[request],now,limits,head}),'request');
+});
+test('native ready transition requires confirmed GraphQL response and exact head',async()=>{
+  const candidate={...branchPR,node_id:'PR_node',state:'open',draft:true};
+  const result={data:{markPullRequestReadyForReview:{pullRequest:{isDraft:false}}}};
+  await markReady(candidate,async id=>{assert.equal(id,'PR_node');return result;},async()=>({...candidate,draft:false}));
+  await assert.rejects(markReady(candidate,async()=>({errors:[{type:'FORBIDDEN'}]}),async()=>candidate),/FORBIDDEN/);
+  await assert.rejects(markReady(candidate,async()=>result,async()=>({...candidate,draft:false,head:{sha:other}})),/expected head/);
+});
+test('one failing operation does not block the other stream, but the overall run fails',async()=>{
+  const seen=[];
+  await assert.rejects(advanceBatch([{pr:{number:385}},{pr:{number:388}}],async({pr})=>{
+    seen.push(pr.number); if(pr.number===385) throw new Error('FORBIDDEN');return true;
+  }),/PR #385: FORBIDDEN/);
+  assert.deepEqual(seen,[385,388]);
+  assert.equal(await advanceBatch([{pr:{number:385}}],async()=>false),false);
+});
+
+const reviewPR={...pr,number:385};
+const reviewURL='https://github.com/farbotkol/butterbox/pull/385#discussion_r4769210710';
+const thread=(overrides={})=>({id:'PRRT_1',isResolved:false,isOutdated:true,comments:{totalCount:1,nodes:[{
+  id:'PRRC_1',url:reviewURL,body:'Restore mobile focus to its opener',createdAt:'2026-12-02T12:03:47Z',
+  isCopilotCodeReview:true,author:{login:'copilot-pull-request-reviewer'},originalCommit:{oid:other}
+}]},...overrides});
+const item='- [Restore mobile focus]('+reviewURL+')';
+const section=(heading,content)=>'<details open>\n<summary><strong>'+heading+'</strong></summary>\n\n'+content+'\n</details>';
+const approvedBody='<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\nThere are no active review issues for the contextual roster shift actions.\n\n';
+const currentReview=(body,overrides={})=>review({id:10,body,submitted_at:'2026-12-02T14:35:15Z',...overrides});
+const verifiedReview=currentReview(approvedBody+section('1 resolved since last review',item));
+test('PR 385 approval with stale open threads is uncertain, not a new repair or automatic resolution',()=>{
+  const report=currentReview(approvedBody+section('2 open issues',item));
+  assert.equal(reviewThreadDecision(thread(),[report],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(approvedBody) ],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[verifiedReview],reviewPR),'verified');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(approvedBody+section('1 resolved since last review',item)+section('1 open issue',item))],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[verifiedReview,currentReview(approvedBody,{id:11})],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(verifiedReview.body,{commit_id:other})],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(verifiedReview.body,{user:{id:123}})],reviewPR),'uncertain');
+});
+test('fresh findings remain actionable and human or incomplete evidence cannot resolve',()=>{
+  const t=thread();const c=t.comments.nodes[0];
+  assert.equal(reviewThreadDecision(thread({isOutdated:false,comments:{totalCount:1,nodes:[{...c,originalCommit:{oid:head}}]}}),
+    [currentReview(section('1 open issue',item+' · New'),{submitted_at:c.createdAt})],reviewPR),'actionable');
+  assert.equal(reviewThreadDecision(thread({comments:{totalCount:2,nodes:[c]}}),[verifiedReview],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread({comments:{totalCount:1,nodes:[{...c,author:{login:'human'}}]}}),[verifiedReview],reviewPR),'human');
+  assert.equal(reviewThreadDecision(thread({comments:{totalCount:2,nodes:[c,{author:{login:'human'}}]}}),[verifiedReview],reviewPR),'human');
+  assert.equal(reviewThreadDecision(thread({isResolved:true}),[verifiedReview],reviewPR),'resolved');
+  assert.equal(reviewThreadDecision(thread(),[verifiedReview,review({id:11,state:'CHANGES_REQUESTED',user:{id:42}})],reviewPR),'uncertain');
+});
+test('verified reconciliation confirms mutation and readback and fails closed on changed eligibility',async()=>{
+  let calls=0;
+  const refresh=async()=>({eligible:true,threads:[thread()],reviews:[verifiedReview]});
+  const mutate=async id=>{calls++;assert.equal(id,'PRRT_1');return {data:{resolveReviewThread:{thread:{id,isResolved:true}}}}};
+  const read=async()=>({headRefOid:head,reviewThreads:{nodes:[thread({isResolved:true})]}});
+  await resolveVerifiedThread(reviewPR,'PRRT_1',{refresh,mutate,read});
+  assert.equal(calls,1);
+  await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh:async()=>({...await refresh(),eligible:false}),mutate,read}),/evidence changed/);
+  await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh:async()=>({...await refresh(),threads:[thread({isResolved:true})]}),mutate,read}),/evidence changed/);
+  assert.equal(calls,1);
+  await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh,mutate:async()=>({errors:[{type:'FORBIDDEN'}]}),read}),/not confirmed/);
+  await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh,mutate,read:async()=>({...await read(),headRefOid:other})}),/readback not confirmed/);
+});
+
+test('verification attempts are bounded per exact head; legacy reservation counts and cooldown applies',()=>{
+  const now=Date.parse('2026-12-03T00:00:00Z');
+  const reservation=(minutes,overrides={})=>({user:{id:41898282},created_at:new Date(now-minutes*60000).toISOString(),
+    body:'<!-- butterbox-review-verification:'+head+' -->\nIndependent re-review requested',...overrides});
+  const decide=(comments,pending=false)=>verificationDecision({comments,head,now,pending});
+  assert.deepEqual(decide([]),{state:'request',attempts:0});
+  assert.deepEqual(decide([reservation(20)]),{state:'request',attempts:1});
+  assert.deepEqual(decide([reservation(20),reservation(5)]),{state:'pending',attempts:2});
+  assert.deepEqual(decide([reservation(40),reservation(20)]),{state:'request',attempts:2});
+  assert.deepEqual(decide([reservation(40),reservation(20),reservation(5)]),{state:'pending',attempts:3});
+  const exhausted=[reservation(60),reservation(40),reservation(20)];
+  assert.deepEqual(decide(exhausted),{state:'exhausted',attempts:3});
+  assert.deepEqual(decide([...exhausted,reservation(1,{body:'<!-- butterbox-review-verification-exhausted:'+head+' -->\n@farbotkol'})]),{state:'escalated',attempts:3});
+  assert.deepEqual(decide(exhausted,true),{state:'pending',attempts:3});
+  assert.deepEqual(decide([reservation(1,{user:{id:11307166}}),reservation(1,{body:'<!-- butterbox-review-verification:'+other+' -->\nIndependent review'}),reservation(1,{body:'<!-- butterbox-recovery:review:'+head+':123 -->\n@copilot repair'})]),{state:'request',attempts:0});
+  assert.deepEqual(decide([reservation(20,{created_at:'invalid'})]),{state:'uncertain',attempts:1});
+});
+test('observed alternative approval wording still requires explicit individual resolution',()=>{
+  const newer=approvedBody.replace('There are no active review issues','No active review issues were identified');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(newer+section('1 resolved since last review',item))],reviewPR),'verified');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(newer+section('1 open issue',item))],reviewPR),'uncertain');
 });

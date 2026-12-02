@@ -1,7 +1,7 @@
 // Native issue assignment, review, CI repair and exact-head merge.
 // GitHub issues and PRs are the only runtime state. No leases or agent-task inventory.
-import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { nativeLimits } from './native-repair.mjs';
 import { ownerApprovedQueueLabels, queuePriority } from './queue.mjs';
 import { productScope, scopedProductFiles, readProductDiff, standingPolicyDigest, standingPolicyPrompt } from './product.mjs';
 
@@ -58,6 +58,110 @@ export function freshWork(issues, linked, now = Date.now()) {
     ...((linked.get(i.number) ?? []).map(p => Date.parse(p.updated_at) || 0))) > now - 90 * 60000).length;
 }
 
+// Use the actual branch run history, not a check attached to a previous commit.
+// Missing or incomplete inventory is never evidence that a writer has stopped.
+export function isNativeWriter(r,pr) {
+  return r.event === 'dynamic' && r.head_branch === pr.head.ref &&
+    r.head_repository?.full_name === repo && r.actor?.id === coder &&
+    ['Running Copilot cloud agent','Addressing comment on PR #'+pr.number,
+      'Agent Merge on PR #'+pr.number].includes(r.name);
+}
+const commentRun = r => /^Addressing comment on PR #\d+$/.test(r.name ?? '') || r.name === 'Running Copilot cloud agent';
+export function writerState(runs, pr) {
+  if (!Array.isArray(runs)) throw new Error('Missing native run inventory');
+  const writers = runs.filter(r => isNativeWriter(r,pr));
+  if (writers.some(r => r.status !== 'completed')) return 'active';
+  return writers.length && writers.every(r => r.status === 'completed') ? 'stopped' : 'unknown';
+}
+
+export function repairDecision({runs, comments, now, limits, head}) {
+  if (runs.some(r=>r.status!=='completed')) return 'waiting';
+  const completed = runs.filter(r => r.status === 'completed' && r.name?.startsWith('Agent Merge on PR #'));
+  const requests = comments.filter(c => c.user?.id === owner &&
+    (/^<!-- butterbox-recovery:(?:ci|review|resume):[a-f0-9]{40}:\d+ -->/.test(c.body ?? '') || /^@copilot\b/i.test(c.body ?? '')));
+  const first = Math.min(...[...completed,...requests].map(r => Date.parse(r.created_at)).filter(Number.isFinite));
+  const last = Math.max(...[...completed,...requests,...runs.filter(r=>requests.some(c=>Date.parse(r.created_at)>=Date.parse(c.created_at)-1000))].map(r => Date.parse(r.updated_at ?? r.created_at)).filter(Number.isFinite));
+  if (requests.length) {
+    const requestAt = Math.max(...requests.map(r=>Date.parse(r.created_at)));
+    if (!runs.some(r=>commentRun(r) && Date.parse(r.created_at) >= requestAt - 1000))
+      return now-requestAt >= limits.idle ? 'unconfirmed' : 'waiting';
+  }
+  const followups = runs.filter(r => commentRun(r) &&
+    requests.some(c=>Date.parse(r.created_at) >= Date.parse(c.created_at)-1000));
+  if (completed.length + followups.length >= limits.attempts || now-first >= limits.window) return 'exhausted';
+  if (now-last < limits.idle) return 'waiting';
+  return 'request';
+}
+
+export function scopeConflict(left,right) {
+  if (!left?.length || !right?.length) return true;
+  // Shared end-to-end suites and guide are reconciled at the base-update gate.
+  // Product implementation areas, however, must not overlap.
+  const product = paths=>paths.filter(p=>!p.startsWith('tests/') && p!=='docs/USER_GUIDE.md');
+  return product(left).some(a=>product(right).some(b=>a===b||a.startsWith(b+'/')||b.startsWith(a+'/')));
+}
+function contextPaths(issue) {
+  return productScope(issue,undefined,standingPolicyDigest)?.contextPaths;
+}
+// A nonempty verified diff is better evidence of actual work than a broad
+// historical hint such as src/components. Empty/unassigned stories retain hints.
+// Explicit dependencies still gate every story independently.
+export function effectivePaths(hints, actual) {
+  return actual?.some(p=>p.startsWith('src/')||p.startsWith('supabase/')) ? actual : hints;
+}
+export async function advanceBatch(items, advanceOne) {
+  const errors=[];
+  let changed=false;
+  for(const item of items) {
+    try { if(await advanceOne(item)) changed=true; }
+    catch(error) { errors.push('PR #'+item.pr.number+': '+error.message); }
+  }
+  if(errors.length) throw new Error(errors.join('; '));
+  return changed;
+}
+async function branchRuns(pr) {
+  const path='/actions/runs?branch='+encodeURIComponent(pr.head.ref)+'&event=dynamic&per_page=100';
+  const snapshot=await gh(path);
+  if (!Array.isArray(snapshot.workflow_runs)||snapshot.total_count!==snapshot.workflow_runs.length)
+    throw new Error('Incomplete native writer inventory for PR #'+pr.number);
+  return snapshot.workflow_runs.filter(r=>isNativeWriter(r,pr));
+}
+async function verifyFresh(pr) {
+  const fresh=await gh('/pulls/'+pr.number);
+  if(fresh.state!=='open'||fresh.head.sha!==pr.head.sha||fresh.base.ref!==base) throw new Error('PR changed; retry next cycle');
+  if(writerState(await branchRuns(fresh),fresh)!=='stopped') throw new Error('Native writer not confirmed stopped');
+  return fresh;
+}
+async function followup(pr,issue,runs,kind,diagnostic) {
+  const limits=nativeLimits(process.env);
+  const comments=await paged('/issues/'+pr.number+'/comments');
+  const decision=repairDecision({runs,comments,now:Date.now(),limits,head:pr.head.sha});
+  if(decision==='unconfirmed') throw new Error('Native followup did not produce an observable session; retain PR');
+  if(decision!=='request') {
+    console.log('NATIVE_RECOVERY_'+decision.toUpperCase()+' PR #'+pr.number);
+    return false;
+  }
+  const token=process.env.BUTTERBOX_NATIVE_COMMENT_TOKEN;
+  if(!token) throw new Error('Native comment credential missing');
+  const agentPath='/agents/repos/'+repo+'/pulls/'+pr.number+'/agent-merge';
+  const config=await request(agentPath,{token:auth.user,missing:true});
+  if(config!==null) {
+    await verifyFresh(pr);
+    await request(agentPath,{method:'DELETE',token:auth.user});
+    if(await request(agentPath,{token:auth.user,missing:true})!==null) throw new Error('Agent Merge disarm unconfirmed');
+    console.log('Native Agent Merge disarmed; recheck writer next cycle');
+    return true;
+  }
+  await verifyFresh(pr);
+  const marker='<!-- butterbox-recovery:'+kind+':'+pr.head.sha+':'+Date.now()+' -->';
+  const body=marker+'\n@copilot '+diagnostic+' Work on this existing PR for issue #'+issue.number+
+    ' only. Preserve all acceptance criteria, existing security and tests; do not merge or modify governance.';
+  const saved=await gh('/issues/'+pr.number+'/comments','POST',{body},token);
+  if(saved?.user?.id!==owner||saved.body!==body) throw new Error('Native followup comment not confirmed');
+  console.log('NATIVE_RECOVERY_REQUESTED PR #'+pr.number+' '+kind);
+  return true;
+}
+
 const auth = { read: process.env.GITHUB_TOKEN, user: process.env.COPILOT_AGENT_USER_TOKEN };
 async function request(path, { method = 'GET', body, token = auth.read, missing = false } = {}) {
   const url = 'https://api.github.com' + path;
@@ -85,18 +189,89 @@ async function paged(path) {
   throw new Error('GitHub list exceeded pagination limit');
 }
 
-function cli(args, token = auth.user) {
-  try {
-    execFileSync('gh', [...args, '--repo', repo], { env: { ...process.env, GH_TOKEN: token },
-      timeout: 30000, stdio: ['ignore', 'ignore', 'pipe'] });
-  } catch (e) {
-    throw new Error('Native GitHub CLI request failed (' + (e.status ?? 'timeout') + ')');
-  }
+// Use documented native APIs rather than an opaque CLI exit code. The
+// workflow token has pull-requests:write; retain user token for agent assignment.
+export async function markReady(pr, mutate, read) {
+  if(!pr.node_id) throw new Error('Missing PR node identity');
+  const result=await mutate(pr.node_id);
+  if(result?.errors?.length || result?.data?.markPullRequestReadyForReview?.pullRequest?.isDraft!==false)
+    throw new Error('markPullRequestReadyForReview failed: '+(result?.errors?.map(e=>e.type||'GRAPHQL_ERROR').join(',')||'unconfirmed'));
+  const fresh=await read();
+  if(fresh.state!=='open'||fresh.draft!==false||fresh.head.sha!==pr.head.sha)
+    throw new Error('Ready transition not confirmed on expected head');
+}
+async function ready(pr) {
+  await markReady(pr,id=>request('/graphql',{method:'POST',body:{
+    query:'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}',
+    variables:{id}
+  }}),()=>gh('/pulls/'+pr.number));
 }
 
-async function pullMeta(pr) {
+// Only explicit, thread-specific evidence from the latest exact-head independent
+// Copilot review qualifies. An old line or a generic approval is not a verdict.
+export function reviewThreadDecision(thread, reviews, pr) {
+  if (thread.isResolved === true) return 'resolved';
+  const comments = thread.comments;
+  if (!thread.id || !comments || !Array.isArray(comments.nodes) ||
+      comments.totalCount !== comments.nodes.length || !comments.nodes.length ||
+      typeof thread.isOutdated !== 'boolean' || thread.isResolved !== false) return 'uncertain';
+  const original = comments.nodes[0];
+  const trusted = c => c.author?.login === 'copilot-pull-request-reviewer' ||
+    c.author?.login === 'copilot-pull-request-reviewer[bot]';
+  const coding = c => ['copilot-swe-agent','copilot-swe-agent[bot]'].includes(c.author?.login);
+  if (!trusted(original) || comments.nodes.some(c => !trusted(c) && !coding(c))) return 'human';
+  if (!original.isCopilotCodeReview || !original.url || !original.createdAt ||
+      !original.originalCommit?.oid || !original.body) return 'uncertain';
+  const url = original.url;
+  const prefix = 'https://github.com/' + repo + '/pull/' + pr.number + '#discussion_r';
+  if (!url.startsWith(prefix) || !/^\d+$/.test(url.slice(prefix.length))) return 'uncertain';
+  const latest = reviews.filter(r => r.commit_id === pr.head.sha &&
+    r.user?.id === reviewer && r.user?.id !== pr.user.id &&
+    r.user?.id !== coder && ['COMMENTED','APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(r.state))
+    .sort((a,b) => b.id-a.id)[0];
+  if (!latest || !['COMMENTED','APPROVED'].includes(latest.state) ||
+      !Number.isFinite(Date.parse(latest.submitted_at)) ||
+      !Number.isFinite(Date.parse(original.createdAt))) return 'uncertain';
+  // Inline findings can be created in the same second as their review.
+  if (!thread.isOutdated && original.originalCommit.oid === pr.head.sha) return 'actionable';
+  if (Date.parse(latest.submitted_at) <= Date.parse(original.createdAt)) return 'uncertain';
+  const body = latest.body ?? '';
+  const sections = [...body.matchAll(/<details(?: open)?\s*>\s*<summary><strong>([^<]+)<\/strong><\/summary>([\s\S]*?)<\/details>/g)];
+  const link = '](' + url + ')';
+  const occurrences = sections.filter(x => x[2].includes(link));
+  const explicitlyResolved = occurrences.length === 1 &&
+    /^\d+ resolved since last review$/.test(occurrences[0][1]) &&
+    body.split(link).length === 2;
+  if (thread.isOutdated && original.originalCommit.oid !== pr.head.sha &&
+      explicitlyResolved && /^<!-- ccr-overview-v2 -->[^\S\n]*\n\s*### 🟢 Approval recommended[^\S\n]*\n/.test(body) &&
+      /(?:^|\n)(?:There are no active review issues|No active review issues were identified)\b/.test(body) &&
+      !blockingReview(reviews)) return 'verified';
+  // A fresh finding still merits the ordinary coding repair. Old findings that
+  // a reviewer merely lists as open are not proof of either a defect or a fix.
+  if (!thread.isOutdated || occurrences.some(x =>
+      /^\d+ open issues?$/.test(x[1]) &&
+      x[2].split('\n').some(line => line.includes(link) && / · New\s*$/.test(line)))) return 'actionable';
+  return 'uncertain';
+}
+
+export async function resolveVerifiedThread(pr, id, { refresh, mutate, read }) {
+  const before = await refresh();
+  const thread = before.threads.find(t => t.id === id);
+  if (!before.eligible || !thread || reviewThreadDecision(thread,before.reviews,pr) !== 'verified')
+    throw new Error('Review resolution evidence changed; retain thread');
+  const result = await mutate(id);
+  const resolved = result?.data?.resolveReviewThread?.thread;
+  if (result?.errors?.length || resolved?.id !== id || resolved?.isResolved !== true)
+    throw new Error('Review thread resolution not confirmed');
+  const after = await read();
+  if (after.headRefOid !== pr.head.sha ||
+      !after.reviewThreads.nodes.some(t => t.id === id && t.isResolved === true))
+    throw new Error('Review thread readback not confirmed on expected head');
+}
+
+async function pullMeta(pr, detailed = false) {
   const result = await request('/graphql', { method: 'POST', body: {
-    query: 'query($n:Int!){repository(owner:"farbotkol",name:"butterbox"){pullRequest(number:$n){headRefOid reviewDecision closingIssuesReferences(first:20){totalCount nodes{number repository{nameWithOwner}}} reviewThreads(first:100){totalCount nodes{isResolved}}}}}',
+    query: 'query($n:Int!){repository(owner:"farbotkol",name:"butterbox"){pullRequest(number:$n){headRefOid reviewDecision closingIssuesReferences(first:20){totalCount nodes{number repository{nameWithOwner}}} reviewThreads(first:100){totalCount nodes{id isResolved isOutdated ' + (detailed ? 'path line originalLine comments(first:30){totalCount nodes{id url body createdAt isCopilotCodeReview author{login} originalCommit{oid}}}' : '') + '}}}}}',
     variables: { n: pr.number },
   }});
   const meta = result.data?.repository?.pullRequest;
@@ -105,6 +280,80 @@ async function pullMeta(pr) {
     meta.reviewThreads?.totalCount !== meta.reviewThreads?.nodes?.length)
     throw new Error('PR links, reviews or head changed; retry next cycle');
   return meta;
+}
+
+async function reconciliationSnapshot(pr) {
+  const fresh = await verifyFresh(pr);
+  const checks = await gh('/commits/' + pr.head.sha + '/check-runs?filter=latest&per_page=100');
+  const reviews = await paged('/pulls/' + pr.number + '/reviews');
+  const meta = await pullMeta(pr,true);
+  return { reviews, threads: meta.reviewThreads.nodes,
+    eligible: fresh.draft === false && fresh.mergeable === true &&
+      fresh.base.sha === pr.base.sha && checksRequired.every(n => checkState(checks,n,pr.head.sha) === 'success') &&
+      independentReview(reviews,pr) && !blockingReview(reviews) && meta.reviewDecision !== 'CHANGES_REQUESTED' };
+}
+
+// Verification reservations are independent of coding repair requests. Count
+// the legacy #391 marker as the first attempt, including on already stalled PRs.
+const verificationActor = 41898282;
+export function verificationDecision({comments,head,now,pending=false}) {
+  const marker = '<!-- butterbox-review-verification:' + head + ' -->';
+  const escalation = '<!-- butterbox-review-verification-exhausted:' + head + ' -->';
+  const own = comments.filter(c => c.user?.id === verificationActor);
+  const attempts = own.filter(c => c.body?.startsWith(marker+'\n'));
+  if (pending) return {state:'pending',attempts:attempts.length};
+  const times = attempts.map(c=>Date.parse(c.created_at));
+  if (!Number.isFinite(now) || times.some(t=>!Number.isFinite(t)||t>now))
+    return {state:'uncertain',attempts:attempts.length};
+  if (times.length && now-Math.max(...times)<15*60000)
+    return {state:'pending',attempts:attempts.length};
+  if (attempts.length>=3) return {
+    state:own.some(c=>c.body?.startsWith(escalation+'\n'))?'escalated':'exhausted',
+    attempts:attempts.length
+  };
+  return {state:'request',attempts:attempts.length};
+}
+
+async function requestThreadVerification(pr, ids) {
+  const marker = '<!-- butterbox-review-verification:' + pr.head.sha + ' -->';
+  const comments = await paged('/issues/' + pr.number + '/comments');
+  const fresh = await verifyFresh(pr);
+  if (fresh.base.sha !== pr.base.sha) return false;
+  const pending = fresh.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]');
+  const decision = verificationDecision({comments,head:pr.head.sha,now:Date.now(),pending});
+  console.log('REVIEW_THREAD_VERIFICATION_'+decision.state.toUpperCase()+' PR #'+pr.number+' head '+pr.head.sha+' attempts '+decision.attempts);
+  if (decision.state !== 'request' && decision.state !== 'exhausted') return false;
+  // Re-evaluate individual threads and all existing gates immediately before
+  // reserving a review or escalating; never act on a stale set of findings.
+  const snapshot = await reconciliationSnapshot(pr);
+  if (!snapshot.eligible) return false;
+  const outstanding = snapshot.threads.filter(t=>reviewThreadDecision(t,snapshot.reviews,pr)==='uncertain');
+  if (!outstanding.length || outstanding.some(t=>!ids.includes(t.id))) return false;
+  const links = outstanding.map(t=>{
+    const url=t.comments?.nodes?.[0]?.url;
+    const prefix='https://github.com/'+repo+'/pull/'+pr.number+'#discussion_r';
+    return url?.startsWith(prefix) && /^\d+$/.test(url.slice(prefix.length)) ? url : t.id;
+  });
+  const current = await verifyFresh(pr);
+  if (current.base.sha !== pr.base.sha ||
+      current.requested_reviewers?.some(r=>r.id===reviewer||r.login==='copilot-pull-request-reviewer[bot]')) return false;
+  if (decision.state === 'exhausted') {
+    const body='<!-- butterbox-review-verification-exhausted:'+pr.head.sha+' -->\n@farbotkol Three independent verification requests have been reserved for this commit without sufficient individual review evidence. Please verify these outstanding findings before resolving them. Protected merge remains blocked; unrelated eligible work may continue.\n'+links.join('\n');
+    const saved=await gh('/issues/'+pr.number+'/comments','POST',{body});
+    if(saved?.user?.id!==verificationActor||saved.body!==body) throw new Error('Review verification escalation not confirmed');
+    console.log('REVIEW_THREAD_VERIFICATION_ESCALATED PR #'+pr.number+' head '+pr.head.sha);
+    return false; // Escalation is not product progress; allow other dispatch.
+  }
+  // Reserve before the API call: ambiguous failures consume a bounded slot,
+  // rather than repeatedly dispatching an unconfirmed request.
+  const body=marker+'\nIndependent re-review request '+(decision.attempts+1)+'/3: verify each outstanding automated finding on this exact head and explicitly identify individually resolved findings. Do not treat general approval as sufficient.\n'+links.join('\n');
+  const saved=await gh('/issues/'+pr.number+'/comments','POST',{body});
+  if(saved?.user?.id!==verificationActor||saved.body!==body) throw new Error('Review verification reservation not confirmed');
+  const reserved=await verifyFresh(pr);
+  if(reserved.base.sha!==pr.base.sha) return false;
+  if(reserved.requested_reviewers?.some(r=>r.id===reviewer||r.login==='copilot-pull-request-reviewer[bot]')) return false;
+  await gh('/pulls/'+pr.number+'/requested_reviewers','POST',{reviewers:['copilot-pull-request-reviewer[bot]']},auth.user);
+  return true;
 }
 
 async function approved(issue) {
@@ -128,22 +377,45 @@ async function advance(pr, issue) {
   if (!await approved(issue) || !copilotAssigned(issue)) return;
   const scope = productScope(issue, undefined, standingPolicyDigest);
   if (!scope) throw new Error('Missing standing scope');
+  const runs=await branchRuns(pr);
+  const writer=writerState(runs,pr);
+  if(writer!=='stopped') {
+    console.log('PR #'+pr.number+' native writer '+writer);
+    return false;
+  }
+  if(pr.changed_files===0) {
+    if(pr.draft) return followup(pr,issue,runs,'resume','Resume implementation from current Development. The existing PR contains no product changes. Recheck sequencing and do not overwrite other work.');
+    throw new Error('Empty product PR cannot advance');
+  }
   scopedProductFiles(scope, await readProductDiff(paged, gh, pr));
   const head = pr.head.sha;
   const checks = await gh('/commits/' + head + '/check-runs?filter=latest&per_page=100');
-  if (pr.draft) {
-    if (checkState(checks, 'copilot', head) === 'success') {
-      cli(['pr', 'ready', String(pr.number)]);
-      console.log('PR #' + pr.number + ' ready for native review');
-    }
-    return false;
-  }
   const states = checksRequired.map(name => checkState(checks, name, head));
   const failing = states.some(state => ['failure', 'cancelled', 'timed_out', 'action_required'].includes(state));
+  if (states.includes('pending')) return false;
+  if (pr.draft && !failing && pr.mergeable!==false) {
+    // A successful historical coding session plus stopped writer and scoped
+    // diff is enough to leave draft; CI and review still gate merging.
+    await verifyFresh(pr);
+    await ready(pr);
+    console.log('PR #' + pr.number + ' ready for native review');
+    return true;
+  }
   if (failing || pr.mergeable === false) {
-    // Native repair only; no custom repair sessions, counters or exclusive locks.
-    await agentMerge(pr);
-    return false;
+    const native=runs.filter(r=>r.name==='Agent Merge on PR #'+pr.number);
+    const comments=await paged('/issues/'+pr.number+'/comments');
+    const decision=repairDecision({runs,comments,now:Date.now(),limits:nativeLimits(process.env),head});
+    if(decision==='unconfirmed') throw new Error('Native followup did not produce an observable session; retain PR');
+    if(decision!=='request') {
+      console.log('NATIVE_RECOVERY_'+decision.toUpperCase()+' PR #'+pr.number);
+      return false;
+    }
+    if(!pr.draft && !native.length && !comments.some(c=>c.user?.id===owner && (c.body?.includes('butterbox-recovery:') || /^@copilot\b/i.test(c.body ?? '')))) {
+      await verifyFresh(pr);
+      await agentMerge(pr);
+      return true;
+    }
+    return followup(pr,issue,runs,'ci','Repair failed CI or merge conflicts on exact head '+head+'. Inspect failed GitHub Actions logs and reproduce failures. Do not weaken tests.');
   }
   if (states.some(state => state !== 'success') || pr.mergeable !== true) {
     console.log('PR #' + pr.number + ' waiting for exact-head CI or GitHub mergeability');
@@ -152,33 +424,71 @@ async function advance(pr, issue) {
   const relation = await gh('/compare/' + pr.base.sha + '...' + head);
   if (!Number.isSafeInteger(relation.behind_by)) throw new Error('Missing base comparison');
   if (relation.behind_by > 0) {
+    await verifyFresh(pr);
     await gh(path + '/update-branch', 'PUT', { expected_head_sha: head }, auth.user);
     console.log('PR #' + pr.number + ' updated against Development; retest new head');
     return false;
   }
   const reviews = await paged(path + '/reviews');
-  const meta = await pullMeta(pr);
+  const meta = await pullMeta(pr,true);
   const refs = meta.closingIssuesReferences.nodes;
   if (refs.length !== 1 || refs[0].number !== issue.number || refs[0].repository.nameWithOwner !== repo)
     throw new Error('PR must close exactly its authorized issue');
   if (!independentReview(reviews, pr)) {
     if (!pr.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]'))
-      cli(['pr', 'edit', String(pr.number), '--add-reviewer', '@copilot']);
+      { await verifyFresh(pr); await gh(path+'/requested_reviewers','POST',{reviewers:['copilot-pull-request-reviewer[bot]']},auth.user); }
     console.log('PR #' + pr.number + ' waiting for native code review on ' + head);
     return false;
   }
-  if (blockingReview(reviews) || meta.reviewDecision === 'CHANGES_REQUESTED' || meta.reviewThreads.nodes.some(t => !t.isResolved)) {
-    // One native follow-up per head, not another custom repair state machine.
-    const marker = '<!-- butterbox-native-review-fix:' + head + ' -->';
-    const commentToken = process.env.BUTTERBOX_NATIVE_COMMENT_TOKEN;
-    if (commentToken && !(await paged('/issues/' + pr.number + '/comments')).some(c => c.user?.id === owner && c.body?.includes(marker))) {
-      await gh('/issues/' + pr.number + '/comments', 'POST', { body: marker +
-        '\n@copilot Address actionable blocking review findings on this PR. Preserve the authorized scope, tenant isolation and tests. Do not dismiss reviews or resolve unaddressed findings. Report any unresolved blocker.' }, commentToken);
-    }
-    console.log('PR #' + pr.number + ' has unresolved review findings; keep open and continue other eligible work');
-    return false;
+  if (blockingReview(reviews) || meta.reviewDecision === 'CHANGES_REQUESTED') {
+    return followup(pr,issue,runs,'review','Address actionable blocking review findings. Do not dismiss reviews or resolve unaddressed findings. Report unresolved blockers.');
   }
-  const fresh = await gh(path);
+  const outstandingThreads = meta.reviewThreads.nodes.filter(t => !t.isResolved)
+    .map(t => ({id:t.id, decision:reviewThreadDecision(t,reviews,pr)}));
+  for (const t of outstandingThreads)
+    console.log('REVIEW_THREAD_'+t.decision.toUpperCase()+' PR #'+pr.number+' thread '+t.id+' head '+head);
+  if (outstandingThreads.some(t => t.decision === 'actionable'))
+    return followup(pr,issue,runs,'review','Address actionable blocking review findings. Do not dismiss reviews or resolve unaddressed findings. Report unresolved blockers.');
+  if (outstandingThreads.length) {
+    // Disarm native Agent Merge before any reconciliation operation, as it
+    // could otherwise start a competing writer after the inventory check.
+    const agentPath='/agents/repos/'+repo+'/pulls/'+pr.number+'/agent-merge';
+    if(await request(agentPath,{token:auth.user,missing:true})!==null) {
+      await verifyFresh(pr);
+      await request(agentPath,{method:'DELETE',token:auth.user});
+      if(await request(agentPath,{token:auth.user,missing:true})!==null) throw new Error('Agent Merge disarm unconfirmed');
+      return true;
+    }
+    const verified = outstandingThreads.find(t => t.decision === 'verified');
+    if (verified) {
+      try {
+        await resolveVerifiedThread(pr,verified.id,{
+          refresh:()=>reconciliationSnapshot(pr),
+          mutate:id=>request('/graphql',{method:'POST',body:{
+            query:'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}',
+            variables:{id}
+          }}),
+          read:()=>pullMeta(pr,true)
+        });
+        console.log('REVIEW_THREAD_RESOLVED PR #'+pr.number+' thread '+verified.id+' head '+head);
+      } catch (error) {
+        console.log('REVIEW_THREAD_RESOLUTION_FAILED PR #'+pr.number+' thread '+verified.id+' head '+head);
+        throw error;
+      }
+      return true; // Re-evaluate all existing merge gates on the next cycle.
+    }
+    const uncertain = outstandingThreads.filter(t => t.decision === 'uncertain');
+    if (uncertain.length) return requestThreadVerification(pr,uncertain.map(t=>t.id));
+    return false; // Human conversations require human disposition.
+  }
+  const agentPath='/agents/repos/'+repo+'/pulls/'+pr.number+'/agent-merge';
+  if(await request(agentPath,{token:auth.user,missing:true})!==null) {
+    await verifyFresh(pr);
+    await request(agentPath,{method:'DELETE',token:auth.user});
+    if(await request(agentPath,{token:auth.user,missing:true})!==null) throw new Error('Agent Merge disarm unconfirmed');
+    return true;
+  }
+  const fresh = await verifyFresh(pr);
   if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== head ||
     fresh.base.sha !== pr.base.sha || fresh.base.ref !== base || fresh.mergeable !== true) return false;
   // Do not enable persistent auto-merge on an unreviewed future head. GitHub's
@@ -211,14 +521,35 @@ export async function main() {
       const refs = (await pullMeta(pr)).closingIssuesReferences.nodes;
       for (const ref of refs.filter(r => r.repository.nameWithOwner === repo))
         linked.set(ref.number, [...(linked.get(ref.number) ?? []), { ...pr, closingRefCount: refs.length }]);
-    } catch (error) { console.log('PR #' + row.number + ': ' + error.message); }
+    } catch (error) { throw new Error('Cannot establish complete PR linkage: #' + row.number + ': ' + error.message); }
   }
-  for (const issue of issues) {
-    const matches = linked.get(issue.number) ?? [];
-    if (matches.length !== 1 || matches[0].closingRefCount !== 1) continue;
-    try { if (await advance(matches[0], issue)) return; }
-    catch (error) { console.log('PR #' + matches[0].number + ': ' + error.message); }
+  const ordered=[...issues].sort((a,b)=>queuePriority(a).minor-queuePriority(b).minor||a.number-b.number);
+  const outstanding=ordered.filter(i=>copilotAssigned(i)||linked.has(i.number));
+  const scopes=new Map();
+  for(const issue of outstanding) {
+    const matches=linked.get(issue.number)??[];
+    const pr=matches.length===1?matches[0]:null;
+    const actual=pr?.changed_files>0
+      ? scopedProductFiles(productScope(issue,undefined,standingPolicyDigest),await readProductDiff(paged,gh,pr))
+      : null;
+    scopes.set(issue.number,effectivePaths(contextPaths(issue),actual));
   }
+  const paths=issue=>scopes.get(issue.number)??contextPaths(issue);
+  // An empty draft is queued, not a competing product writer. It waits for
+  // earlier overlapping work, but must not block an already implemented PR.
+  const hasProduct=issue=>(linked.get(issue.number)??[]).some(p=>p.changed_files>0);
+  const earlierConflict=issue=>outstanding.some(other=>other.number!==issue.number &&
+    queuePriority(other).minor<queuePriority(issue).minor &&
+    (!hasProduct(issue)||hasProduct(other)||!linked.has(other.number)) &&
+    scopeConflict(paths(issue),paths(other)));
+  const eligible=[];
+  for (const issue of ordered) {
+    const matches=linked.get(issue.number)??[];
+    if(matches.length!==1||matches[0].closingRefCount!==1) continue;
+    if(earlierConflict(issue)) { console.log('Issue #'+issue.number+' waiting for earlier overlapping story'); continue; }
+    eligible.push({pr:matches[0],issue});
+  }
+  if(await advanceBatch(eligible,({pr,issue})=>advance(pr,issue))) return;
   if (freshWork(issues, linked) >= 2) {
     console.log('Two recent native assignments; allow those to progress');
     return;
@@ -227,7 +558,7 @@ export async function main() {
     .sort((a, b) => queuePriority(a).minor - queuePriority(b).minor || a.number - b.number);
   for (const row of candidates) {
     const issue = await gh('/issues/' + row.number);
-    if (issue.assignees?.length !== 0 || !await approved(issue)) continue;
+    if (issue.assignees?.length !== 0 || !await approved(issue) || outstanding.some(other=>scopeConflict(contextPaths(issue),paths(other)))) continue;
     const instructions = standingPolicyPrompt + ' Implement the fixed story requirements. Link the issue with Closes #' +
       issue.number + '. Keep the required CI and tests intact; report evidence and limitations. ' +
       'Use ordinary native GitHub review, CI and merge. The historical issue path list is context, not a new lease. ' +

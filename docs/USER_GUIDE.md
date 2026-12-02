@@ -3,7 +3,7 @@
 **Audience:** Australian café and restaurant owners, venue managers, employees and payroll administrators.  
 **Status:** Living guide for functionality verified in the Main Roadmap branch; not a promise of production availability.  
 **Product:** Butterbox Systems — *Less admin. More good days.*
-**Guide version:** 1.15 — reviewed 2026-11-16 (gated demo-data onboarding and owner workflow; other sections retain their earlier review dates).
+**Guide version:** 1.16 — reviewed 2026-12-02 (role-specific responsive navigation; other sections retain their earlier review dates).
 
 > This guide is a functional overview, not a substitute for award interpretation, payroll/legal advice or a final production user acceptance walkthrough. Screen names and availability may change as the product evolves. Some features depend on role, venue and department permissions.
 
@@ -124,6 +124,11 @@ experiment, then have the operator reset before the next baseline review.
 
 ### Guided FOH or BOH manager review
 
+On phones, owners and managers can reach **Today**, **Roster** and **Time**
+directly from the bottom navigation. Choose **More** for the remaining
+role-appropriate destinations. At tablet widths the sidebar becomes an
+icon-only rail; link names remain available to assistive technology.
+
 1. Sign in as the corresponding department manager. Open **People**: there
    are seven fictional staff in that department, not all 14.
 2. Open **Rostering** at the supplied roster week. Review the department's
@@ -140,7 +145,9 @@ experiment, then have the operator reset before the next baseline review.
 ### Guided employee mobile review
 
 1. At a narrow mobile viewport, sign in with the supplied employee account.
-   In **Main navigation**, choose **Menu**, then open **My schedule**.
+   The bottom navigation provides **Today**, **Clock**, **Schedule**, **Inbox**
+   and **Me**. Choose **Schedule** to open **My schedule**. Choose **Me** for
+   **My availability**, **Rostering**, **Announcements** and **Help**.
    Open the supplied roster week and review **Next shift** and **Weekly
    schedule**. If the fixture is old, there may be no upcoming shift even
    though the selected historical week contains a published shift.
@@ -205,8 +212,10 @@ error instead of treating missing data as completion.
 - With more than one membership, use **Switch business**, then **Open** on
   **Choose a business** (`/choose-business`). A page/form opened for another
   business stays attached to that business; switching does not authorize it
-  for the new selection. If access was revoked, choose an available business
-  rather than changing URL IDs.
+  for the new selection. Switching clears the previous venue context and opens
+  the selected business's default workspace; each request still checks current
+  membership. If access was revoked, choose an available business rather than
+  changing URL IDs.
 - First-time owners use `/setup`: complete business/venue name, address and
   **Venue timezone**, then **Create workspace**. **Save progress** retains
   an incomplete setup. **Add a sample team** is available only in an explicitly
@@ -487,7 +496,7 @@ accounts are provisioned by the operator.
   week, department, selected day and search when they still apply to the saved
   shift. A version check detects changes made before the save check; it cannot
   prevent a simultaneous change between that check and the database update.
-- Use drag-and-drop or keyboard alternatives for supported **draft** shift moves and duplication, with preview and guarded undo. The quick-change drawer keeps keyboard focus inside; **Escape** and **Cancel** close it and return focus to the shift control that opened it. Published shifts and review snapshots have separate integrity controls.
+- Managers can use each shift's **Shift actions** disclosure in the roster or mobile agenda to **Move or assign**, **Duplicate as draft**, or, for drafts, **Resize or edit draft**. Move/assign and duplicate use a preview before applying and offer guarded undo; **Cancel** closes the preview without saving. Published shifts can only be duplicated as drafts. Resizing opens the existing draft editor, so its save is not part of quick-change undo. The quick-change drawer keeps keyboard focus inside; **Escape** and **Cancel** return focus to the control that opened it. Drag-and-drop remains available as an alternative for moving a shift.
 - Publish a roster explicitly; draft changes remain private until publication. Relevant staff receive in-app notices.
 - If roster approval is enabled, a distinct authorized reviewer can approve or reject a submitted roster snapshot. Rejection requires a reason, and approval rechecks current blockers.
 
@@ -575,13 +584,17 @@ trying again.
    each new shift for current eligibility and conflicts before publication.
    This is week copying, not a
    separate named-template library.
-4. For a quick change, activate the shift's **Move or duplicate** control with
-   keyboard/touch, or drag to a team member/day. Choose the action/destination
-   and **Preview change**. Inspect blockers/warnings, then **Apply move** or
-   **Create draft duplicate**. Published shifts can be duplicated as drafts,
-   not moved. **Undo last quick change** rechecks that undo is still safe.
-   If the result is uncertain, use **Retry same request** or reload and inspect;
-   do not repeatedly create new requests.
+4. Open a manager-controlled shift's **Shift actions** disclosure with
+   keyboard or touch. **Move or assign** opens the destination controls for a
+   day and team member (or an open shift); **Duplicate as draft** starts a
+   duplicate proposal. Choose the destination and **Preview change**. Inspect
+   blockers/warnings, then **Apply move** or **Create draft duplicate**.
+   Published shifts can be duplicated as drafts, not moved. **Cancel** makes no
+   change. **Undo last quick change** rechecks that the move or duplicate is
+   still safe. To change a draft's start or end time, choose **Resize or edit
+   draft** and save through the existing editor; this save is not included in
+   quick-change undo. If a quick-change result is uncertain, use **Retry same
+   request** or reload and inspect; do not repeatedly create new requests.
 5. Resolve overlap, eligibility and blocking availability issues. Owners can
    configure **Roster conflict rules** in **Venue settings** and select **Save
    changes**; warnings and blockers differ by policy. Warnings are not
@@ -1171,8 +1184,9 @@ groups and actions relevant to your role appear. Employees can still read **Rost
 **Help** is a separate utility beneath the groups. Hiding a link does not
 grant or deny access; current server permissions still apply to every page.
 
-On a narrow screen choose **Menu** to open the scrollable list. Choosing a page
-or pressing **Escape** closes it; **Escape** returns focus to **Menu**. On
+On a narrow screen choose **More** (managers) or **Me** (employees) to open the
+scrollable list. Choosing a page, moving focus outside navigation, or pressing
+**Escape** closes it; **Escape** returns focus to the button. On
 wider screens the sidebar scrolls independently when needed. The current
 business and selected venue follow navigation where supported; business-wide
 **Hours & labour**, **Permissions** and **Audit history** retain their own
@@ -1238,8 +1252,9 @@ as HTML; it is not a separate hand-maintained copy.
    An empty search lists available tasks; no matches are reported explicitly.
    Searches are limited to 160 characters.
 2. Open a task, use its internal links, or choose **All help topics**.
-   Search and links retain the selected business. On phones, open **Menu** in
-   **Main navigation** to move between pages; native form controls and visible keyboard focus remain available.
+   Search and links retain the selected business. On phones, use the
+   role-specific bottom navigation; **More** or **Me** opens the remaining permitted
+   destinations. Native form controls and visible keyboard focus remain available.
 3. Available tasks follow the current server-verified membership. Employees
    do not receive owner administration/payroll-preparation articles;
    department managers do not receive owner-only audit/report tasks. Describing
@@ -1312,6 +1327,7 @@ not every sentence or all app screens; human review remains necessary.
 | 1.13 | 2026-11-04 | BB-PAY-007 product discovery | QuickBooks AU EH Work, accounting TimeActivity and US QuickBooks Time CSV distinction; no adapter or payroll delivery |
 | 1.14 | 2026-11-05 | Issue #18 CI repair | Discussion labels retain visible action text and shift context; source-contract verification only, browser rerun pending CI |
 | 1.15 | 2026-11-16 | Issue #273 | Gated demo-data setup and owner loader guidance; hosted isolation and live activation remain unverified |
+| 1.16 | 2026-12-02 | Issue #353 | Role-specific responsive navigation and business/venue context; unit, lint and TypeScript checks pass, synthetic browser verification pending |
 
 No actual UI screenshots or optional AI help are available through this viewer.
 Do not present concept artwork as UI evidence or planned AI assistance as a
