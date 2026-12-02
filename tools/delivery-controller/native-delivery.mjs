@@ -231,8 +231,10 @@ export function reviewThreadDecision(thread, reviews, pr) {
     .sort((a,b) => b.id-a.id)[0];
   if (!latest || !['COMMENTED','APPROVED'].includes(latest.state) ||
       !Number.isFinite(Date.parse(latest.submitted_at)) ||
-      !Number.isFinite(Date.parse(original.createdAt)) ||
-      Date.parse(latest.submitted_at) <= Date.parse(original.createdAt)) return 'uncertain';
+      !Number.isFinite(Date.parse(original.createdAt))) return 'uncertain';
+  // Inline findings can be created in the same second as their review.
+  if (!thread.isOutdated && original.originalCommit.oid === pr.head.sha) return 'actionable';
+  if (Date.parse(latest.submitted_at) <= Date.parse(original.createdAt)) return 'uncertain';
   const body = latest.body ?? '';
   const sections = [...body.matchAll(/<details(?: open)?\s*>\s*<summary><strong>([^<]+)<\/strong><\/summary>([\s\S]*?)<\/details>/g)];
   const link = '](' + url + ')';
@@ -241,7 +243,7 @@ export function reviewThreadDecision(thread, reviews, pr) {
     /^\d+ resolved since last review$/.test(occurrences[0][1]) &&
     body.split(link).length === 2;
   if (thread.isOutdated && original.originalCommit.oid !== pr.head.sha &&
-      explicitlyResolved && /^<!-- ccr-overview-v2 -->\s*\n\s*### 🟢 Approval recommended\s*$/m.test(body) &&
+      explicitlyResolved && /^<!-- ccr-overview-v2 -->[^\S\n]*\n\s*### 🟢 Approval recommended[^\S\n]*\n/.test(body) &&
       body.includes('There are no active review issues') &&
       !blockingReview(reviews)) return 'verified';
   // A fresh finding still merits the ordinary coding repair. Old findings that
