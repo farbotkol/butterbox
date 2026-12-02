@@ -24,7 +24,8 @@ import { AppShell } from "@/components/app-shell";
 import { helpHref } from "@/lib/help";
 import { CopyRosterForm } from "@/components/copy-roster-form";
 import {
-  QuickShiftDropTarget, QuickShiftHandle, RosterQuickChangeProvider, type QuickShiftWorker,
+  QuickShiftActionMenu, QuickShiftDropTarget, QuickShiftHandle, RosterQuickChangeProvider,
+  type QuickShiftWorker,
 } from "@/components/roster-quick-changes";
 import { RosterTimelineCell } from "@/components/roster-timeline";
 import { RosterReviewPanel } from "@/components/roster-review-panel";
@@ -618,6 +619,10 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
       (["foh_manager", "boh_manager", "department_manager"].includes(role) &&
         departmentIdScope === departmentId);
   };
+  const shiftEditHref = (shiftId: string, departmentId: string) => withRosterReturnContext(
+    `${rosterViewHref(week, departmentId, collapsed, workspace.venue.id, selectedDay)}&edit=${shiftId}`,
+    returnDepartment ?? filterDepartment ?? departmentId, selectedDay, search,
+  );
   const canManageSelectedDepartment = selectedDepartment
     ? canManageDepartment(selectedDepartment) : false;
   const quickWorkers: QuickShiftWorker[] = [];
@@ -1250,6 +1255,14 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                                     ? "Awaiting acknowledgement" : "Acknowledged"}
                             </p>
                           )}
+                          {canManageDepartment(shift.department_id) &&
+                            departments.find((department) => department.id === shift.department_id)?.active && (
+                            <QuickShiftActionMenu source={{
+                              id: shift.id, departmentId: shift.department_id, employeeId: shift.employee_id,
+                              date: shiftDate, updatedAt: shift.updated_at, isPublished: shift.is_published,
+                              label: `${employeeName}, ${shift.role_title}, ${shiftDate} ${formatTime(shift.starts_at, workspace.venue.timezone)}`,
+                            }} resizeHref={shift.is_published ? undefined : shiftEditHref(shift.id, shift.department_id)} />
+                          )}
                         </li>
                       );
                     })}
@@ -1421,12 +1434,17 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                               )}
                               {canManageDepartment(shift.department_id) &&
                                 departments.find((item) => item.id === shift.department_id)?.active && (
-                                <div className="mt-1">
+                                <div>
                                   <QuickShiftHandle source={{
                                     id: shift.id, departmentId: shift.department_id, employeeId: shift.employee_id,
                                     date, updatedAt: shift.updated_at, isPublished: shift.is_published,
                                     label: `${employee.name}, ${shift.role_title}, ${date} ${formatTime(shift.starts_at, workspace.venue.timezone)}${shift.is_published ? " (published)" : ""}`,
                                   }} />
+                                  <QuickShiftActionMenu source={{
+                                    id: shift.id, departmentId: shift.department_id, employeeId: shift.employee_id,
+                                    date, updatedAt: shift.updated_at, isPublished: shift.is_published,
+                                    label: `${employee.name}, ${shift.role_title}, ${date} ${formatTime(shift.starts_at, workspace.venue.timezone)}${shift.is_published ? " (published)" : ""}`,
+                                  }} resizeHref={shift.is_published ? undefined : shiftEditHref(shift.id, shift.department_id)} />
                                 </div>
                               )}
                               {canManageDepartment(shift.department_id) && !shift.is_published &&
@@ -1444,11 +1462,7 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                                 {canManageDepartment(shift.department_id) && !shift.is_published &&
                                   departments.find((item) => item.id === shift.department_id)?.active && (
                                   <Link
-                                    href={withRosterReturnContext(
-                                      `${rosterViewHref(week, shift.department_id, collapsed, workspace.venue.id,
-                                        selectedDay)}&edit=${shift.id}`,
-                                      returnDepartment ?? filterDepartment ?? shift.department_id, selectedDay, search,
-                                    )}
+                                    href={shiftEditHref(shift.id, shift.department_id)}
                                     scroll={false}
                                     aria-label={`Edit ${employee.name} shift`} title="Edit draft shift"
                                     className="rounded p-1 text-muted/70 hover:bg-white hover:text-ocean">
@@ -1574,12 +1588,20 @@ export default async function RosterPage({ searchParams }: RosterPageProps) {
                     <span className="text-xs font-medium text-amber-800">Needs cover</span>
                     {canManageDepartment(shift.department_id) &&
                       departments.find((item) => item.id === shift.department_id)?.active && (
-                      <QuickShiftHandle source={{
-                        id: shift.id, departmentId: shift.department_id, employeeId: null,
-                        date: getVenueDate(shift.starts_at, workspace.venue.timezone),
-                        updatedAt: shift.updated_at, isPublished: shift.is_published,
-                        label: `open shift ${shift.role_title}, ${getVenueDate(shift.starts_at, workspace.venue.timezone)} ${formatTime(shift.starts_at, workspace.venue.timezone)}${shift.is_published ? " (published)" : ""}`,
-                      }} />
+                      <>
+                        <QuickShiftHandle source={{
+                          id: shift.id, departmentId: shift.department_id, employeeId: null,
+                          date: getVenueDate(shift.starts_at, workspace.venue.timezone),
+                          updatedAt: shift.updated_at, isPublished: shift.is_published,
+                          label: `open shift ${shift.role_title}, ${getVenueDate(shift.starts_at, workspace.venue.timezone)} ${formatTime(shift.starts_at, workspace.venue.timezone)}${shift.is_published ? " (published)" : ""}`,
+                        }} />
+                        <QuickShiftActionMenu source={{
+                          id: shift.id, departmentId: shift.department_id, employeeId: null,
+                          date: getVenueDate(shift.starts_at, workspace.venue.timezone),
+                          updatedAt: shift.updated_at, isPublished: shift.is_published,
+                          label: `open shift ${shift.role_title}, ${getVenueDate(shift.starts_at, workspace.venue.timezone)} ${formatTime(shift.starts_at, workspace.venue.timezone)}`,
+                        }} resizeHref={shift.is_published ? undefined : shiftEditHref(shift.id, shift.department_id)} />
+                      </>
                     )}
                     {shift.requires_acknowledgement && canManageDepartment(shift.department_id) && !shift.is_published &&
                       departments.find((item) => item.id === shift.department_id)?.active && (
