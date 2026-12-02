@@ -404,10 +404,35 @@ export default async function OrganisationPage({
                   type="number" min={1} max={10000} step={1} disabled={!venueSettingsReady}
                   describedBy="geofence-help" />
               </div>
-              <div className="mt-5 max-w-md">
+              <h3 className="mt-5 text-sm font-semibold">Recent location changes</h3>
+              {geofenceHistory.error ? (
+                <p role="alert" className="mt-2 text-sm text-red-800">We could not load location history. Try again.</p>
+              ) : geofenceEvents.length === 0 ? (
+                <p className="mt-2 text-sm text-muted">No location changes yet.</p>
+              ) : (
+                <ul className="mt-2 space-y-2 text-sm">
+                  {geofenceEvents.map((event) => (
+                    <li key={event.id} className="break-words">
+                      <time dateTime={event.created_at}>{new Date(event.created_at).toISOString()}</time>
+                      {" | "}{event.actor_id ? `User ${event.actor_id}` : event.actor_type}
+                      {" | "}{formatGeofence(event.old_values)} to {formatGeofence(event.new_values)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {geofenceEvents.length === 10 && <p className="mt-2 text-xs text-muted">Showing the 10 most recent changes.</p>}
+            </section>
+            <section aria-label="Clock location verification" className="mt-6 rounded-xl border border-line bg-white p-5">
+              <h2 className="font-semibold">Clock location verification</h2>
+              <p id="clock-location-help" className="mt-3 text-sm leading-6 text-muted">
+                When enabled, clock events are checked against the venue location above. A denied,
+                unavailable, inaccurate or outside location is flagged for review without stopping
+                the clock event.
+              </p>
+              <div className="mt-4 max-w-md">
                 <VenueSettingsControl name="enabled" label="Clock location verification"
                   options={[{ value: "false", label: "Off" }, { value: "true", label: "On" }]}
-                  disabled={!venueSettingsReady} describedBy="geofence-help" />
+                  disabled={!venueSettingsReady} describedBy="clock-location-help" />
               </div>
               <h3 className="mt-5 text-sm font-semibold">Recent clock location setting changes</h3>
               {locationPolicyHistory.error ? (
@@ -426,23 +451,6 @@ export default async function OrganisationPage({
                 </ul>
               )}
               {locationPolicyEvents.length === 10 && <p className="mt-2 text-xs text-muted">Showing the 10 most recent changes.</p>}
-              <h3 className="mt-5 text-sm font-semibold">Recent location changes</h3>
-              {geofenceHistory.error ? (
-                <p role="alert" className="mt-2 text-sm text-red-800">We could not load location history. Try again.</p>
-              ) : geofenceEvents.length === 0 ? (
-                <p className="mt-2 text-sm text-muted">No location changes yet.</p>
-              ) : (
-                <ul className="mt-2 space-y-2 text-sm">
-                  {geofenceEvents.map((event) => (
-                    <li key={event.id} className="break-words">
-                      <time dateTime={event.created_at}>{new Date(event.created_at).toISOString()}</time>
-                      {" | "}{event.actor_id ? `User ${event.actor_id}` : event.actor_type}
-                      {" | "}{formatGeofence(event.old_values)} to {formatGeofence(event.new_values)}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {geofenceEvents.length === 10 && <p className="mt-2 text-xs text-muted">Showing the 10 most recent changes.</p>}
             </section>
             </VenueSettingsForm>
           )}
