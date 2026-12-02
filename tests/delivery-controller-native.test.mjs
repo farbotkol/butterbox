@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueIssue, dependenciesComplete, checkState, checksRequired, independentReview,
-  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch } from '../tools/delivery-controller/native-delivery.mjs';
+  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread } from '../tools/delivery-controller/native-delivery.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40);
 const repoUrl = 'https://api.github.com/repos/farbotkol/butterbox';
@@ -127,4 +127,49 @@ test('one failing operation does not block the other stream, but the overall run
   }),/PR #385: FORBIDDEN/);
   assert.deepEqual(seen,[385,388]);
   assert.equal(await advanceBatch([{pr:{number:385}}],async()=>false),false);
+});
+
+const reviewPR={...pr,number:385};
+const reviewURL='https://github.com/farbotkol/butterbox/pull/385#discussion_r4769210710';
+const thread=(overrides={})=>({id:'PRRT_1',isResolved:false,isOutdated:true,comments:{totalCount:1,nodes:[{
+  id:'PRRC_1',url:reviewURL,body:'Restore mobile focus to its opener',createdAt:'2026-12-02T12:03:47Z',
+  isCopilotCodeReview:true,author:{login:'copilot-pull-request-reviewer'},originalCommit:{oid:other}
+}]},...overrides});
+const item='- [Restore mobile focus]('+reviewURL+')';
+const section=(heading,content)=>'<details open>\n<summary><strong>'+heading+'</strong></summary>\n\n'+content+'\n</details>';
+const approvedBody='<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\nThere are no active review issues for the contextual roster shift actions.\n\n';
+const currentReview=(body,overrides={})=>review({id:10,body,submitted_at:'2026-12-02T14:35:15Z',...overrides});
+const verifiedReview=currentReview(approvedBody+section('1 resolved since last review',item));
+test('PR 385 approval with stale open threads is uncertain, not a new repair or automatic resolution',()=>{
+  const report=currentReview(approvedBody+section('2 open issues',item));
+  assert.equal(reviewThreadDecision(thread(),[report],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(approvedBody) ],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[verifiedReview],reviewPR),'verified');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(approvedBody+section('1 resolved since last review',item)+section('1 open issue',item))],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[verifiedReview,currentReview(approvedBody,{id:11})],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(verifiedReview.body,{commit_id:other})],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread(),[currentReview(verifiedReview.body,{user:{id:123}})],reviewPR),'uncertain');
+});
+test('fresh findings remain actionable and human or incomplete evidence cannot resolve',()=>{
+  const t=thread();const c=t.comments.nodes[0];
+  assert.equal(reviewThreadDecision(thread({isOutdated:false,comments:{totalCount:1,nodes:[{...c,originalCommit:{oid:head}}]}}),
+    [currentReview(section('1 open issue',item+' · New'),{submitted_at:c.createdAt})],reviewPR),'actionable');
+  assert.equal(reviewThreadDecision(thread({comments:{totalCount:2,nodes:[c]}}),[verifiedReview],reviewPR),'uncertain');
+  assert.equal(reviewThreadDecision(thread({comments:{totalCount:1,nodes:[{...c,author:{login:'human'}}]}}),[verifiedReview],reviewPR),'human');
+  assert.equal(reviewThreadDecision(thread({comments:{totalCount:2,nodes:[c,{author:{login:'human'}}]}}),[verifiedReview],reviewPR),'human');
+  assert.equal(reviewThreadDecision(thread({isResolved:true}),[verifiedReview],reviewPR),'resolved');
+  assert.equal(reviewThreadDecision(thread(),[verifiedReview,review({id:11,state:'CHANGES_REQUESTED',user:{id:42}})],reviewPR),'uncertain');
+});
+test('verified reconciliation confirms mutation and readback and fails closed on changed eligibility',async()=>{
+  let calls=0;
+  const refresh=async()=>({eligible:true,threads:[thread()],reviews:[verifiedReview]});
+  const mutate=async id=>{calls++;assert.equal(id,'PRRT_1');return {data:{resolveReviewThread:{thread:{id,isResolved:true}}}}};
+  const read=async()=>({headRefOid:head,reviewThreads:{nodes:[thread({isResolved:true})]}});
+  await resolveVerifiedThread(reviewPR,'PRRT_1',{refresh,mutate,read});
+  assert.equal(calls,1);
+  await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh:async()=>({...await refresh(),eligible:false}),mutate,read}),/evidence changed/);
+  await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh:async()=>({...await refresh(),threads:[thread({isResolved:true})]}),mutate,read}),/evidence changed/);
+  assert.equal(calls,1);
+  await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh,mutate:async()=>({errors:[{type:'FORBIDDEN'}]}),read}),/not confirmed/);
+  await assert.rejects(resolveVerifiedThread(reviewPR,'PRRT_1',{refresh,mutate,read:async()=>({...await read(),headRefOid:other})}),/readback not confirmed/);
 });
