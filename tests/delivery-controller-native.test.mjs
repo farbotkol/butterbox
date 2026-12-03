@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueIssue, dependenciesComplete, checkState, checksRequired, independentReview,
   blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread, verificationDecision,
-  ciDecision, trustedPolicyChecks, verifyTrustedPolicies, missingWorkflowRuns, deliveryWaitDecision, writerActivity, createPeerInventory } from '../tools/delivery-controller/native-delivery.mjs';
+  ciDecision, trustedPolicyChecks, verifyTrustedPolicies, missingWorkflowRuns, deliveryWaitDecision, writerActivity, createPeerInventory, unifiedCI, clearedCIWaits, confirmAllGates, protectedTransition, mergeReviewEligible, collectWriterActivity } from '../tools/delivery-controller/native-delivery.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40);
 const repoUrl = 'https://api.github.com/repos/farbotkol/butterbox';
@@ -296,4 +296,60 @@ test('peer inventory reuses immutable file data and revalidates mutable metadata
   let calls=0;
   const changing=createPeerInventory({list:async()=>++calls===1?rows:[{...rows[0],draft:false}],files:async()=>[]});
   await assert.rejects(changing(),/inventory changed/);
+});
+
+test('unified workflow inventory blocks repair before check creation and ignores obsolete approvals',()=>{
+  const rows=checksRequired.map(name=>check({name,conclusion:name==='verify'?'failure':'success'}));
+  const r=(id,path,fields={})=>({id,path,event:'pull_request',head_sha:head,head_branch:policyPR.head.ref,
+    head_repository:{full_name:'farbotkol/butterbox'},status:'completed',conclusion:'success',
+    pull_requests:[{number:387,head:{sha:head},base:{sha:other}}],...fields});
+  const ci=(...workflow_runs)=>unifiedCI(snapshot(...rows),{total_count:workflow_runs.length,workflow_runs},{...policyPR,mergeable:true});
+  const path='.github/workflows/ci.yml';
+  assert.equal(ci(r(1,path,{conclusion:'action_required'}),r(2,path)).outcome,'repair');
+  assert.equal(ci(r(3,path,{status:'queued',conclusion:null})).outcome,'waiting');
+  assert.equal(ci(r(3,path,{conclusion:'action_required',pull_requests:[]})).outcome,'approval');
+  const approval=ci(r(3,path,{conclusion:'action_required'}));
+  assert.equal(clearedCIWaits(approval).includes('workflow-approval'),false);
+  assert.deepEqual(clearedCIWaits(ci(r(3,path,{status:'queued'}))),[]);
+});
+test('actual protected transition gate blocks every mutation on policy rejection or drift',async()=>{
+  const candidate={...policyPR,mergeable:true,draft:true};
+  const deps={fresh:async()=>candidate,ci:async()=>({outcome:'passed'}),tip:async()=>other,
+    ancestry:async()=>true,checkout:async()=>other,run:async()=>{},passed:async()=>{},blocked:async()=>{}};
+  for(const action of ['ready','review','reconciliation','merge']) {
+    let mutations=0;
+    const transition=d=>protectedTransition(candidate,action,{gates:p=>confirmAllGates(p,d),mutate:async()=>{mutations++;return true;}});
+    for(const policy of trustedPolicyChecks) assert.equal(await transition({...deps,run:async n=>{if(n===policy)throw Error('policy denied');}}),false);
+    let calls=0;
+    assert.equal(await transition({...deps,tip:async()=>++calls===1?other:head}),false);
+    calls=0;
+    assert.equal(await transition({...deps,fresh:async()=>++calls<3?candidate:{...candidate,head:{...candidate.head,sha:other}}}),false);
+    assert.equal(mutations,0);
+    assert.equal(await transition(deps),true);
+    assert.equal(mutations,1);
+  }
+});
+test('final merge review gate rejects new thread, changed reference or review after policy execution',async()=>{
+  const candidate={...policyPR,user:{id:11307166}},story={number:350};
+  const meta={closingIssuesReferences:{nodes:[{number:350,repository:{nameWithOwner:'farbotkol/butterbox'}}]},
+    reviewThreads:{nodes:[]},reviewDecision:'APPROVED'};
+  let merged=0;
+  for(const changed of [{...meta,reviewThreads:{nodes:[{isResolved:false}]}},{...meta,closingIssuesReferences:{nodes:[]}},{...meta,reviewDecision:'CHANGES_REQUESTED'}]) {
+    assert.equal(await protectedTransition(candidate,'merge',{gates:async()=>candidate,
+      validate:()=>mergeReviewEligible(candidate,story,[review()],changed),mutate:async()=>++merged}),false);
+  }
+  assert.equal(merged,0);
+  assert.equal(mergeReviewEligible(candidate,story,[review()],meta),true);
+});
+test('uncertain writer reservations expire and capacity inventory failures remain isolated',async()=>{
+  const now=Date.parse('2026-12-02T04:00:00Z'),assigned=issue({assignees:[{id:198982749}],updated_at:new Date(now).toISOString()});
+  const old={...branchPR,created_at:'2026-12-02T01:00:00Z'};
+  const otherIssue={...assigned,number:350};
+  const linked=new Map([[assigned.number,[old]],[350,[{...old,number:388}]],[999,[{...old,number:999}]]]);
+  const called=[];
+  const activity=await collectWriterActivity([assigned,otherIssue],linked,{runs:async p=>{called.push(p.number);if(p.number===385)throw Error('inventory');return [];},comments:async()=>[],report:()=>{}});
+  assert.deepEqual(called,[385,388]);
+  assert.equal(freshWork([assigned,otherIssue],linked,now,activity),0);
+  activity.set(385,{active:true,last:0});
+  assert.equal(freshWork([assigned,otherIssue],linked,now,activity),1);
 });

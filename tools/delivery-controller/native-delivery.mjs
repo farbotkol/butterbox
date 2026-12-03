@@ -77,16 +77,53 @@ export async function verifyTrustedPolicies(pr,{read,checkout,tip,ancestry,run})
   }
   return current;
 }
-export function missingWorkflowRuns(snapshot,pr,missing) {
-  if(!Array.isArray(snapshot.workflow_runs)||snapshot.total_count!==snapshot.workflow_runs.length)
+export function latestWorkflowRuns(snapshot,pr) {
+  if(!Array.isArray(snapshot.workflow_runs)||snapshot.total_count!==snapshot.workflow_runs.length||
+    new Set(snapshot.workflow_runs.map(r=>r.id)).size!==snapshot.workflow_runs.length)
     throw new Error('Incomplete exact-head workflow inventory');
+  const latest=new Map();
+  for(const r of [...snapshot.workflow_runs].sort((a,b)=>b.id-a.id)) {
+    if(!Object.values(workflowForCheck).includes(r.path)||r.event!=='pull_request'||r.head_sha!==pr.head.sha||
+      r.head_branch!==pr.head.ref||r.head_repository?.full_name!==repo||!Number.isSafeInteger(r.id)||r.id<=0) continue;
+    // GitHub may omit PR associations for approval-pending runs. Treat
+    // ambiguous activity on this exact repository/branch/head as a blocker,
+    // but never authorize a rerun without an explicit PR association.
+    const refs=r.pull_requests;
+    const attributable=Array.isArray(refs)&&refs.some(p=>p.number===pr.number&&p.head?.sha===pr.head.sha);
+    if(Array.isArray(refs)&&refs.length&&!attributable) continue;
+    if(!latest.has(r.path)) latest.set(r.path,{...r,attributable});
+  }
+  return latest;
+}
+export function unifiedCI(checks,inventory,pr) {
+  const ci=ciDecision(checks,pr.head.sha,pr.mergeable);
+  const latest=latestWorkflowRuns(inventory,pr);
+  const approval=[...latest.values()].filter(r=>r.conclusion==='action_required');
+  const active=[...latest.values()].filter(r=>r.status!=='completed');
+  // A queued workflow can precede its first check run. Never start a writer
+  // or authorize a protected action while validation is starting.
+  if(approval.length||ci.outcome==='approval') return {...ci,outcome:'approval'};
+  if(active.length) return {...ci,outcome:'waiting'};
+  return ci;
+}
+export function missingWorkflowRuns(snapshot,pr,missing) {
+  const latest=latestWorkflowRuns(snapshot,pr);
   return [...new Set(missing.map(n=>workflowForCheck[n]).filter(Boolean))].flatMap(path=>{
-    const latest=snapshot.workflow_runs.filter(r=>r.path===path&&r.event==='pull_request'&&r.head_sha===pr.head.sha&&
-      r.head_branch===pr.head.ref&&r.head_repository?.full_name===repo&&Number.isSafeInteger(r.id)&&r.id>0&&
-      r.pull_requests?.some(p=>p.number===pr.number&&p.head?.sha===pr.head.sha&&p.base?.sha===pr.base.sha))
-      .sort((a,b)=>b.id-a.id)[0];
-    return latest?.status==='completed'&&['success','failure','cancelled','timed_out','startup_failure','stale','neutral','skipped'].includes(latest.conclusion)?[{id:latest.id,path}]:[];
+    const r=latest.get(path);
+    return r?.attributable&&r.status==='completed'&&['success','failure','cancelled','timed_out','startup_failure','stale','neutral','skipped'].includes(r.conclusion)&&
+      r.pull_requests.some(p=>p.number===pr.number&&p.head?.sha===pr.head.sha&&p.base?.sha===pr.base.sha)?[{id:r.id,path}]:[];
   });
+}
+export function ciWaitKind(ci) {
+  return ci.outcome==='approval'?'workflow-approval':ci.outcome==='blocked'?(ci.missing.length?'ci-missing':'ci-non-success'):
+    ci.outcome==='mergeability'?'mergeability-unknown':null;
+}
+export function clearedCIWaits(ci) {
+  // Running validation is not proof that a prior missing check or approval
+  // incident has cleared. Only positive evidence clears that condition.
+  const current=ciWaitKind(ci);
+  if(ci.outcome==='waiting') return [];
+  return ['ci-missing','ci-non-success','mergeability-unknown','workflow-approval'].filter(k=>k!==current);
 }
 const waitMarker=(head,kind,phase)=>'<!-- butterbox-delivery-wait:'+head+':'+kind+':'+phase+' -->';
 function waitEpisode(comments,head,kind) {
@@ -138,9 +175,11 @@ export function freshWork(issues,linked,now=Date.now(),activity=new Map()) {
     if(!matches.length) return (Date.parse(i.updated_at)||0)>now-90*60000;
     return matches.some(p=>{
       const evidence=activity.get(p.number);
-      // Unknown inventory or an unconfirmed request is conservatively occupied.
-      if(!evidence||evidence.active||evidence.unconfirmed) return true;
-      return evidence.last>now-90*60000;
+      // Confirmed active writers never expire. Uncertainty reserves capacity
+      // only for the bounded assignment window, never grants same-PR writes.
+      if(evidence?.active) return true;
+      const last=Math.max(evidence?.last||0, evidence?.unknown?Date.parse(p.created_at)||0:0);
+      return (evidence?last:Date.parse(p.created_at)||Date.parse(i.updated_at)||0)>now-90*60000;
     });
   }).length;
 }
@@ -151,7 +190,7 @@ export function writerActivity(pr,runs,comments) {
     (/^<!-- butterbox-recovery:(?:ci|review|resume):[a-f0-9]{40}:\d+ -->/.test(c.body??'')||/^@copilot\b/i.test(c.body??'')));
   const lastRequest=Math.max(0,...requests.map(c=>Date.parse(c.created_at)||0));
   const unconfirmed=lastRequest>0&&!writers.some(r=>commentRun(r)&&Date.parse(r.created_at)>=lastRequest-1000);
-  return {active:state!=='stopped',unconfirmed,last:Math.max(0,lastRequest,...writers.map(r=>Date.parse(r.updated_at??r.created_at)||0))};
+  return {active:state==='active',unknown:state==='unknown',unconfirmed,last:Math.max(0,lastRequest,...writers.map(r=>Date.parse(r.updated_at??r.created_at)||0))};
 }
 
 // Use the actual branch run history, not a check attached to a previous commit.
@@ -248,7 +287,7 @@ async function followup(pr,issue,runs,kind,diagnostic) {
     console.log('Native Agent Merge disarmed; recheck writer next cycle');
     return true;
   }
-  await verifyFresh(pr);
+  if(!await confirmRepair(pr,kind)) {logDecision(pr,'REPAIR_EVIDENCE_CHANGED',{kind});return false;}
   const marker='<!-- butterbox-recovery:'+kind+':'+pr.head.sha+':'+Date.now()+' -->';
   const body=marker+'\n@copilot '+diagnostic+' Work on this existing PR for issue #'+issue.number+
     ' only. Preserve all acceptance criteria, existing security and tests; do not merge or modify governance.';
@@ -290,6 +329,18 @@ function logDecision(pr,decision,details={}) {
 }
 function diagnostic(value) { return String(value??'').replace(/[\r\n\x00-\x1f\x7f]+/g,' ').slice(0,500); }
 const exactChecks=pr=>gh('/commits/'+pr.head.sha+'/check-runs?filter=latest&per_page=100');
+const exactWorkflows=pr=>gh('/actions/runs?head_sha='+pr.head.sha+'&event=pull_request&per_page=100');
+async function deliveryCI(pr) {
+  const [checks,runs]=await Promise.all([exactChecks(pr),exactWorkflows(pr)]);
+  return unifiedCI(checks,runs,pr);
+}
+async function confirmRepair(pr,kind) {
+  const fresh=await verifyFresh(pr);
+  if(!samePolicyHead(pr,fresh)) return false;
+  const ci=await deliveryCI(fresh);
+  return kind==='ci'?ci.outcome==='repair':kind==='review'?ci.outcome==='passed':
+    !['approval','waiting'].includes(ci.outcome);
+}
 function runTrustedPolicy(name,pr) {
   const dir=mkdtempSync(join(tmpdir(),'butterbox-policy-')),event=join(dir,'event.json');
   try {
@@ -336,22 +387,19 @@ async function recordDeliveryWait(pr,kind,detail,missing=[]) {
   }
   const fresh=await verifyFresh(pr);
   if(!samePolicyHead(pr,fresh)) return false;
-  const ci=ciDecision(await exactChecks(pr),pr.head.sha,fresh.mergeable);
+  const [checks,inventory]=await Promise.all([exactChecks(fresh),exactWorkflows(fresh)]);
+  const ci=unifiedCI(checks,inventory,fresh);
   if(ci.outcome!=='blocked'||!ci.missing.length) return false;
-  const inventory=await gh('/actions/runs?head_sha='+pr.head.sha+'&event=pull_request&per_page=100');
-  const candidate=missingWorkflowRuns(inventory,pr,ci.missing.filter(n=>missing.includes(n)))[0];
-  if(inventory.workflow_runs.some(r=>r.head_sha===pr.head.sha&&r.conclusion==='action_required'&&r.head_branch===pr.head.ref&&Object.values(workflowForCheck).includes(r.path))) {
-    return recordDeliveryWait(pr,'workflow-approval','Exact-head workflow is awaiting approval; no recovery reservation consumed');
-  }
+  const candidate=missingWorkflowRuns(inventory,fresh,ci.missing.filter(n=>missing.includes(n)))[0];
   // One reservation per head. Never dispatch a different workflow or retry an ambiguous mutation.
   await save('recovery-reserved','Bounded missing-CI recovery: '+(candidate?'rerun exact-head PR workflow '+candidate.id:'no safely attributable completed PR workflow exists')+'.');
   if(!candidate) return false;
   const live=await verifyFresh(pr);
   if(!samePolicyHead(pr,live)) return false;
-  const evidence=ciDecision(await exactChecks(pr),pr.head.sha,live.mergeable);
+  const [liveChecks,liveRuns]=await Promise.all([exactChecks(live),exactWorkflows(live)]);
+  const evidence=unifiedCI(liveChecks,liveRuns,live);
   if(evidence.outcome!=='blocked'||!evidence.missing.some(n=>workflowForCheck[n]===candidate.path)) return false;
-  const currentRun=await gh('/actions/runs/'+candidate.id);
-  if(!missingWorkflowRuns({total_count:1,workflow_runs:[currentRun]},pr,evidence.missing).some(r=>r.id===candidate.id)) {
+  if(!missingWorkflowRuns(liveRuns,live,evidence.missing).some(r=>r.id===candidate.id)) {
     logDecision(pr,'CI_WORKFLOW_RERUN_EVIDENCE_CHANGED',{id:candidate.id});return false;
   }
   try {
@@ -424,27 +472,49 @@ async function runCoordination(pr) {
   logDecision(pr,'COORDINATION_ADVISORIES',{count:pullRequestAdvisories(candidate,others).length});
   if(conflicts.length) throw new Error('Trusted coordination conflicts: '+JSON.stringify(conflicts).slice(0,400));
 }
-async function confirmAllGates(pr) {
-  const before=await verifyFresh(pr);
-  if(!samePolicyHead(pr,before)||ciDecision(await exactChecks(pr),pr.head.sha,before.mergeable).outcome!=='passed') {
-    logDecision(pr,'GATE_EVIDENCE_CHANGED');return null;
-  }
+// Single orchestration path shared by every protected transition. Tests
+// exercise the real ordering with injected I/O, not a simulated gate result.
+export async function confirmAllGates(pr,deps={
+  fresh:verifyFresh,ci:deliveryCI,tip:liveTip,ancestry,
+  checkout:()=>execFileSync('git',['rev-parse','HEAD'],{cwd:trustedRoot,encoding:'utf8',timeout:10000}).trim(),
+  run:(name,p)=>name==='check'?runCoordination(p):runTrustedPolicy(name,p),
+  passed:async tip=>{logDecision(pr,'TRUSTED_POLICY_PASSED',{head:pr.head.sha,base:tip,checks:trustedPolicyChecks});await clearDeliveryWaits(pr,['trusted-policy']);},
+  blocked:error=>recordDeliveryWait(pr,'trusted-policy',diagnostic(error.message))
+}) {
+  const before=await deps.fresh(pr);
+  if(!samePolicyHead(pr,before)||(await deps.ci(before)).outcome!=='passed') return null;
+  let tip;
   try {
-    const tip=await verifyTrustedPolicies(pr,{
-      read:()=>verifyFresh(pr),tip:liveTip,ancestry,
-      checkout:()=>execFileSync('git',['rev-parse','HEAD'],{cwd:trustedRoot,encoding:'utf8',timeout:10000}).trim(),
-      run:(name,p)=>name==='check'?runCoordination(p):runTrustedPolicy(name,p)
-    });
-    logDecision(pr,'TRUSTED_POLICY_PASSED',{head:pr.head.sha,base:tip,checks:trustedPolicyChecks});
-    await clearDeliveryWaits(pr,['trusted-policy']);
-  } catch(error) {
-    await recordDeliveryWait(pr,'trusted-policy',diagnostic(error.message));return null;
-  }
-  const after=await verifyFresh(pr);
-  if(!samePolicyHead(pr,after)||ciDecision(await exactChecks(pr),pr.head.sha,after.mergeable).outcome!=='passed') {
-    logDecision(pr,'GATE_EVIDENCE_CHANGED');return null;
-  }
+    tip=await verifyTrustedPolicies(pr,{read:()=>deps.fresh(pr),tip:deps.tip,
+      ancestry:deps.ancestry,checkout:deps.checkout,run:deps.run});
+    await deps.passed(tip);
+  } catch(error) {await deps.blocked(error);return null;}
+  const after=await deps.fresh(pr);
+  if(!samePolicyHead(pr,after)||(await deps.ci(after)).outcome!=='passed'||await deps.tip()!==tip) return null;
   return after;
+}
+export async function protectedTransition(pr,action,{gates=confirmAllGates,validate=async()=>true,mutate}) {
+  const fresh=await gates(pr);
+  if(!fresh||!await validate(fresh,action)) return false;
+  return mutate(fresh);
+}
+export function closingIssueMatches(meta,issue) {
+  const refs=meta.closingIssuesReferences?.nodes;
+  return Array.isArray(refs)&&refs.length===1&&refs[0].number===issue.number&&refs[0].repository?.nameWithOwner===repo;
+}
+export function mergeReviewEligible(pr,issue,reviews,meta) {
+  return closingIssueMatches(meta,issue)&&independentReview(reviews,pr)&&!blockingReview(reviews)&&
+    meta.reviewDecision!=='CHANGES_REQUESTED'&&Array.isArray(meta.reviewThreads?.nodes)&&
+    meta.reviewThreads.nodes.every(t=>t.isResolved===true);
+}
+async function finalMergeEligible(pr,issue,tip) {
+  const currentIssue=await gh('/issues/'+issue.number);
+  if(!copilotAssigned(currentIssue)||!await approved(currentIssue)) return false;
+  const reviews=await paged('/pulls/'+pr.number+'/reviews');
+  const meta=await pullMeta(pr,true);
+  if(!mergeReviewEligible(pr,issue,reviews,meta)) return false;
+  const fresh=await verifyFresh(pr);
+  return samePolicyHead(pr,fresh)&&fresh.draft===false&&fresh.mergeable===true&&await liveTip()===tip;
 }
 
 // Use documented native APIs rather than an opaque CLI exit code. The
@@ -650,11 +720,9 @@ async function advance(pr, issue) {
   }
   scopedProductFiles(scope, await readProductDiff(paged, gh, pr));
   const head = pr.head.sha;
-  const ci=ciDecision(await exactChecks(pr),head,pr.mergeable);
+  const ci=await deliveryCI(pr);
   logDecision(pr,'CI_'+ci.outcome.toUpperCase(),{head,states:ci.states,mergeable:pr.mergeable});
-  const currentWait=ci.outcome==='blocked'?(ci.missing.length?'ci-missing':'ci-non-success'):
-    ci.outcome==='mergeability'?'mergeability-unknown':ci.outcome==='approval'?'workflow-approval':null;
-  await clearDeliveryWaits(pr,['ci-missing','ci-non-success','mergeability-unknown','workflow-approval'].filter(k=>k!==currentWait));
+  await clearDeliveryWaits(pr,clearedCIWaits(ci));
   if(ci.outcome==='approval') return recordDeliveryWait(pr,'workflow-approval','Exact-head checks awaiting approval');
   if(ci.outcome==='waiting') return false;
   if(ci.outcome==='repair') {
@@ -667,7 +735,7 @@ async function advance(pr, issue) {
       return false;
     }
     if(!pr.draft && !native.length && !comments.some(c=>c.user?.id===owner && (c.body?.includes('butterbox-recovery:') || /^@copilot\b/i.test(c.body ?? '')))) {
-      await verifyFresh(pr);
+      if(!await confirmRepair(pr,'ci')) return false;
       await agentMerge(pr);
       return true;
     }
@@ -675,14 +743,13 @@ async function advance(pr, issue) {
   }
   if(ci.outcome==='blocked') return recordDeliveryWait(pr,ci.missing.length?'ci-missing':'ci-non-success',JSON.stringify(ci.states),ci.missing);
   if(ci.outcome==='mergeability') return recordDeliveryWait(pr,'mergeability-unknown','GitHub has not confirmed mergeability');
-  await clearDeliveryWaits(pr,['repair-unconfirmed','repair-exhausted']);
+  // Repair exhaustion/unconfirmed reservations are not cleared by green CI:
+  // the same repair budget may still block independent review remediation.
   if(pr.draft) {
-    const gated=await confirmAllGates(pr);
-    if(!gated) return false;
-    if(!gated.draft) {logDecision(pr,'DRAFT_CHANGED');return false;}
-    await ready(pr);
-    console.log('PR #' + pr.number + ' ready for native review');
-    return true;
+    return protectedTransition(pr,'ready',{
+      validate:async fresh=>fresh.draft&&closingIssueMatches(await pullMeta(pr),issue),
+      mutate:async()=>{await ready(pr);logDecision(pr,'READY_FOR_NATIVE_REVIEW');return true;}
+    });
   }
   const tip=await liveTip();
   if(!await ancestry(pr.base.sha,tip)) throw new Error('Reported base is not on live Development');
@@ -702,8 +769,10 @@ async function advance(pr, issue) {
     throw new Error('PR must close exactly its authorized issue');
   if (!independentReview(reviews, pr)) {
     if (!pr.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]')) {
-      if(!await confirmAllGates(pr)) return false;
-      await gh(path+'/requested_reviewers','POST',{reviewers:['copilot-pull-request-reviewer[bot]']},auth.user);
+      await protectedTransition(pr,'review',{
+        validate:async fresh=>!fresh.draft&&closingIssueMatches(await pullMeta(pr),issue),
+        mutate:()=>gh(path+'/requested_reviewers','POST',{reviewers:['copilot-pull-request-reviewer[bot]']},auth.user)
+      });
     }
     console.log('PR #' + pr.number + ' waiting for native code review on ' + head);
     return false;
@@ -757,15 +826,11 @@ async function advance(pr, issue) {
     if(await request(agentPath,{token:auth.user,missing:true})!==null) throw new Error('Agent Merge disarm unconfirmed');
     return true;
   }
-  const fresh = await confirmAllGates(pr);
-  if (!fresh || fresh.state !== 'open' || fresh.draft || fresh.head.sha !== head ||
-    fresh.base.sha !== pr.base.sha || fresh.base.ref !== base || fresh.mergeable !== true) {
-    logDecision(pr,'FINAL_MERGE_EVIDENCE_CHANGED');return false;
-  }
-  // Do not enable persistent auto-merge on an unreviewed future head. GitHub's
-  // native merge endpoint enforces its ruleset and refuses a changed head.
-  if(await liveTip()!==tip) {logDecision(pr,'LIVE_BASE_CHANGED');return false;}
-  const merged = await gh(path + '/merge', 'PUT', { sha: head, merge_method: 'squash' });
+  const merged=await protectedTransition(pr,'merge',{
+    validate:()=>finalMergeEligible(pr,issue,tip),
+    mutate:()=>gh(path+'/merge','PUT',{sha:head,merge_method:'squash'})
+  });
+  if(!merged) {logDecision(pr,'FINAL_MERGE_EVIDENCE_CHANGED');return false;}
   if (merged?.merged !== true || !sha(merged.sha)) throw new Error('GitHub did not confirm merge');
   console.log('MERGED PR #' + pr.number + ' for issue #' + issue.number + ' at ' + merged.sha);
   // Native closing references on the default branch normally close the issue.
@@ -773,12 +838,30 @@ async function advance(pr, issue) {
   const currentIssue = await gh('/issues/' + issue.number);
   if (currentIssue.state === 'open') {
     const confirmed = await gh(path);
-    if (confirmed.merged && confirmed.head.sha === head && confirmed.merge_commit_sha === merged.sha)
+    if (confirmed.merged && confirmed.head.sha === head && confirmed.merge_commit_sha === merged.sha &&
+        closingIssueMatches(await pullMeta(confirmed),issue)&&await approved(currentIssue))
       await gh('/issues/' + issue.number, 'PATCH', { state: 'closed', state_reason: 'completed' });
   }
   return true;
 }
 
+export async function collectWriterActivity(issues,linked,{runs,comments,report}) {
+  const activity=new Map();
+  for(const issue of issues.filter(copilotAssigned)) for(const pr of linked.get(issue.number)??[]) {
+    if(activity.has(pr.number)) continue;
+    let inventory;
+    try {
+      inventory=await runs(pr);
+      activity.set(pr.number,writerActivity(pr,inventory,await comments(pr)));
+    } catch(error) {
+      // Preserve a known active writer even if the comment request failed.
+      const known=inventory?writerActivity(pr,inventory,[]):{active:false,last:0};
+      activity.set(pr.number,{...known,unknown:true});
+      report(pr,error);
+    }
+  }
+  return activity;
+}
 export async function main() {
   if (process.env.GITHUB_REPOSITORY !== repo || !auth.read || !auth.user)
     throw new Error('Missing repository identity or existing Copilot user token');
@@ -826,13 +909,10 @@ export async function main() {
     eligible.push({pr:matches[0],issue});
   }
   const advanced=await advanceBatch(eligible,({pr,issue})=>advance(pr,issue));
-  const activity=new Map();
-  if(!advanced) for(const matches of linked.values()) for(const pr of matches) {
-    if(activity.has(pr.number)) continue;
-    const runs=await branchRuns(pr);
-    const comments=await paged('/issues/'+pr.number+'/comments');
-    activity.set(pr.number,writerActivity(pr,runs,comments));
-  }
+  const activity=advanced?new Map():await collectWriterActivity(issues,linked,{
+    runs:branchRuns,comments:pr=>paged('/issues/'+pr.number+'/comments'),
+    report:(pr,error)=>logDecision(pr,'WRITER_INVENTORY_UNKNOWN',{reason:diagnostic(error.message)})
+  });
   const occupied=freshWork(issues,linked,Date.now(),activity);
   console.log('DELIVERY_SUMMARY '+JSON.stringify({eligible:eligible.map(x=>x.pr.number),advanced,occupied,capacity:2}));
   if(advanced) return; // Re-read base and queue next cycle before assigning.
