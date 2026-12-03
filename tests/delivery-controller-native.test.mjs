@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueIssue, dependenciesComplete, checkState, checksRequired, independentReview,
-  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread, verificationDecision } from '../tools/delivery-controller/native-delivery.mjs';
+  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread, verificationDecision,
+  ciDecision, trustedPolicyChecks, verifyTrustedPolicies, missingWorkflowRuns, deliveryWaitDecision, writerActivity, createPeerInventory, unifiedCI, clearedCIWaits, confirmAllGates, protectedTransition, mergeReviewEligible, collectWriterActivity } from '../tools/delivery-controller/native-delivery.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40);
 const repoUrl = 'https://api.github.com/repos/farbotkol/butterbox';
@@ -11,7 +12,7 @@ const issue = overrides => ({
   labels: [{ name: 'autonomy-ready' }, { name: 'P0.04' }], assignees: [], ...overrides,
 });
 const check = overrides => ({ name: 'verify', head_sha: head, id: 1,
-  app: { slug: 'github-actions' }, status: 'completed', conclusion: 'success', ...overrides });
+  app: { slug: 'github-actions', id:15368 }, status: 'completed', conclusion: 'success', ...overrides });
 const snapshot = (...runs) => ({ total_count: runs.length, check_runs: runs });
 const pr = { user: { id: 11307166 }, head: { sha: head } };
 const review = overrides => ({ id: 1, user: { id: 175728472, login: 'copilot-pull-request-reviewer[bot]' },
@@ -38,12 +39,14 @@ test('native dependency closure, not a controller audit marker, determines readi
 });
 
 test('required CI is successful only on the current head and trusted integration', () => {
-  assert.equal(checkState(snapshot(check({ head_sha: other })), 'verify', head), 'pending');
-  assert.equal(checkState(snapshot(check({ app: { slug: 'other-app' } })), 'verify', head), 'pending');
+  assert.equal(checkState(snapshot(check({ head_sha: other })), 'verify', head), 'missing');
+  assert.equal(checkState(snapshot(check({ app: { slug: 'other-app' } })), 'verify', head), 'missing');
+  assert.equal(checkState(snapshot(check({ app: { slug: 'github-actions', id:99 } })), 'verify', head), 'missing');
   assert.equal(checkState(snapshot(check(), check({ id: 2, conclusion: 'failure' })), 'verify', head), 'failure');
   assert.equal(checkState(snapshot(check()), 'verify', head), 'success');
   assert.throws(() => checkState({ total_count: 2, check_runs: [check()] }, 'verify', head));
-  assert.deepEqual(checksRequired, ['verify', 'database', 'database-smoke', 'product-criteria', 'targeted', 'guard', 'check']);
+  assert.deepEqual(checksRequired,['verify','database','database-smoke','product-criteria','targeted']);
+  assert.deepEqual(trustedPolicyChecks,['guard','check']);
 });
 
 test('native review is independent, exact-head and cannot be the implementing agent', () => {
@@ -63,7 +66,9 @@ test('an old assigned task remains assigned without blocking new unrelated work'
   const recent = issue({ ...assigned, updated_at: '2026-12-02T03:50:00Z' });
   const stale = issue({ ...assigned, number: 350, updated_at: '2026-12-02T01:00:00Z' });
   assert.equal(freshWork([recent, stale], new Map(), now), 1);
-  assert.equal(freshWork([recent, stale], new Map([[350, [{ updated_at: '2026-12-02T03:59:00Z' }]]]), now), 2);
+  const linked=new Map([[350,[{number:387,updated_at:'2026-12-02T03:59:00Z'}]]]);
+  assert.equal(freshWork([recent,stale],linked,now,new Map([[387,{last:now-120*60000}]])),1);
+  assert.equal(freshWork([recent,stale],linked,now,new Map([[387,{active:true,last:0}]])),2);
   assert.equal(freshWork([stale], new Map(), now), 0);
 });
 
@@ -195,4 +200,157 @@ test('observed alternative approval wording still requires explicit individual r
   const newer=approvedBody.replace('There are no active review issues','No active review issues were identified');
   assert.equal(reviewThreadDecision(thread(),[currentReview(newer+section('1 resolved since last review',item))],reviewPR),'verified');
   assert.equal(reviewThreadDecision(thread(),[currentReview(newer+section('1 open issue',item))],reviewPR),'uncertain');
+});
+
+test('CI missing and skipped never pass, real failures trigger repair, active CI waits',()=>{
+  const rows=checksRequired.map((name,id)=>check({name,id:id+1}));
+  const set=(name,fields)=>rows.map(c=>c.name===name?{...c,...fields}:c);
+  const decide=(r,mergeable=true)=>ciDecision(snapshot(...r),head,mergeable);
+  assert.equal(decide(rows).outcome,'passed');
+  assert.equal(decide(rows,null).outcome,'mergeability');
+  assert.equal(decide(rows,false).outcome,'repair');
+  assert.deepEqual(decide(rows.slice(0,-1)).missing,['targeted']);
+  assert.equal(decide(rows.slice(0,-1)).outcome,'blocked');
+  assert.equal(decide(set('verify',{conclusion:'skipped'})).outcome,'blocked');
+  assert.equal(decide(set('verify',{conclusion:null})).states.verify,'unknown');
+  assert.equal(decide(set('verify',{conclusion:'failure'}).slice(0,-1)).outcome,'repair');
+  assert.equal(decide(set('verify',{status:'in_progress'})).outcome,'waiting');
+  assert.equal(decide(set('verify',{conclusion:'failure'}).map(c=>c.name==='targeted'?{...c,status:'queued'}:c)).outcome,'waiting');
+});
+const policyPR={number:387,state:'open',head:{sha:head,ref:'copilot/roster'},base:{sha:other,ref:'copilot/Development'}};
+test('trusted base policy execution requires both policies and exact unchanged head/base',async()=>{
+  const seen=[],deps={read:async()=>policyPR,checkout:async()=>other,tip:async()=>other,ancestry:async()=>true,run:async n=>seen.push(n)};
+  await verifyTrustedPolicies(policyPR,deps);
+  assert.deepEqual(seen,['guard','check']);
+  seen.length=0;
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,checkout:async()=>head}),/checkout/);
+  assert.deepEqual(seen,[]);
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,run:async n=>{seen.push(n);throw Error('policy failed');}}),/policy failed/);
+  assert.deepEqual(seen,['guard']);
+  seen.length=0;let reads=0;
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,read:async()=>++reads===1?policyPR:{...policyPR,head:{...policyPR.head,sha:other}}}),/changed during/);
+  assert.deepEqual(seen,['guard']);
+});
+test('missing CI recovery only chooses completed exact-head attributable PR workflow',()=>{
+  const run=(fields={})=>({id:12,path:'.github/workflows/ci.yml',event:'pull_request',head_sha:head,head_branch:policyPR.head.ref,
+    head_repository:{full_name:'farbotkol/butterbox'},status:'completed',conclusion:'failure',pull_requests:[{number:387,head:{sha:head},base:{sha:other}}],...fields});
+  const decide=(...runs)=>missingWorkflowRuns({total_count:runs.length,workflow_runs:runs},policyPR,['verify','database']);
+  assert.deepEqual(decide(run()),[{id:12,path:'.github/workflows/ci.yml'}]);
+  assert.deepEqual(decide(run(),run({id:13,status:'in_progress'})),[]);
+  assert.deepEqual(decide(run(),run({id:13,conclusion:'action_required'})),[]);
+  assert.deepEqual(decide(run({id:12,head_sha:other}),run({id:13,event:'workflow_dispatch'}),run({id:14,head_branch:'copilot/other'}),run({id:15,pull_requests:[{number:393,head:{sha:head},base:{sha:other}}]})),[]);
+  assert.throws(()=>decide(run(),run()),/Incomplete exact-head workflow inventory/);
+});
+test('durable exact-head waits reserve once and escalate without trusting owner or agent markers',()=>{
+  const now=Date.parse('2026-12-03T01:00:00Z');
+  const marker=(kind,phase,age,fields={})=>({user:{id:41898282},created_at:new Date(now-age*60000).toISOString(),
+    body:'<!-- butterbox-delivery-wait:'+head+':'+kind+':'+phase+' -->\nrecord',...fields});
+  const decide=(comments,kind='ci-missing')=>deliveryWaitDecision({comments,head,kind,now});
+  const first=marker('ci-missing','observed',35);
+  assert.equal(decide([]),'record');
+  assert.equal(decide([marker('ci-missing','observed',20)]),'waiting');
+  assert.equal(decide([first]),'recover');
+  assert.equal(decide([first,marker('ci-missing','recovery-reserved',3)]),'waiting');
+  assert.equal(decide([marker('ci-missing','observed',45)]),'recover');
+  assert.equal(decide([marker('ci-missing','observed',60),marker('ci-missing','recovery-reserved',50)]),'escalate');
+  assert.equal(decide([first,marker('ci-missing','escalated',20),marker('ci-missing','cleared',10)]),'record');
+  assert.equal(decide([first,marker('ci-missing','cleared',10),marker('ci-missing','observed',5)]),'waiting');
+  assert.equal(decide([marker('ci-missing','observed',100),marker('ci-missing','recovery-reserved',60),marker('ci-missing','cleared',50),marker('ci-missing','observed',40)]),'waiting');
+  assert.equal(decide([first,marker('ci-missing','escalated',1)]),'escalated');
+  assert.equal(decide([marker('ci-missing','observed',50,{user:{id:11307166}})]),'record');
+  assert.equal(decide([marker('writer-unknown','observed',30)],'writer-unknown'),'escalate');
+  assert.equal(decide([],'repair-exhausted'),'escalate');
+});
+
+test('stale reported base is accepted only on verified live Development ancestry',async()=>{
+  const tip='c'.repeat(40),seen=[];
+  const deps={read:async()=>policyPR,checkout:async()=>tip,tip:async()=>tip,
+    ancestry:async(a,b)=>a===other&&b===tip,run:async n=>seen.push(n)};
+  assert.equal(await verifyTrustedPolicies(policyPR,deps),tip);
+  assert.deepEqual(seen,['guard','check']);
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,ancestry:async()=>false}),/ancestor/);
+  let reads=0;
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,tip:async()=>++reads===1?tip:head}),/changed during/);
+});
+test('approval pending check never triggers coding repair',()=>{
+  const rows=checksRequired.map(name=>check({name,conclusion:name==='verify'?'action_required':'success'}));
+  assert.equal(ciDecision(snapshot(...rows),head,true).outcome,'approval');
+});
+test('controller comments are not writer activity',()=>{
+  const old=run({updated_at:'2026-12-02T01:10:00Z'});
+  const a=writerActivity(branchPR,[old],[{user:{id:41898282},body:'diagnostic',created_at:'2026-12-02T04:00:00Z'}]);
+  assert.equal(a.last,Date.parse(old.updated_at));
+  assert.equal(a.active,false);
+  assert.equal(writerActivity(branchPR,[old],[{user:{id:11307166},body:'@copilot repair',created_at:'2026-12-02T04:00:00Z'}]).unconfirmed,true);
+});
+test('peer inventory reuses immutable file data and revalidates mutable metadata',async()=>{
+  let rows=[{...policyPR,head:{...policyPR.head,repo:{full_name:'farbotkol/butterbox'}},draft:true,body:'initial'}];
+  let reads=0;
+  const inventory=createPeerInventory({list:async()=>rows,files:async()=>{reads++;return [{path:'src/a'}];}});
+  await inventory();await inventory();
+  assert.equal(reads,1);
+  rows=[{...rows[0],body:'updated'}];
+  assert.equal((await inventory())[0].body,'updated');
+  assert.equal(reads,1);
+  rows=[{...rows[0],head:{...rows[0].head,sha:other}}];
+  await inventory();assert.equal(reads,2);
+  let calls=0;
+  const changing=createPeerInventory({list:async()=>++calls===1?rows:[{...rows[0],draft:false}],files:async()=>[]});
+  await assert.rejects(changing(),/inventory changed/);
+});
+
+test('unified workflow inventory blocks repair before check creation and ignores obsolete approvals',()=>{
+  const rows=checksRequired.map(name=>check({name,conclusion:name==='verify'?'failure':'success'}));
+  const r=(id,path,fields={})=>({id,path,event:'pull_request',head_sha:head,head_branch:policyPR.head.ref,
+    head_repository:{full_name:'farbotkol/butterbox'},status:'completed',conclusion:'success',
+    pull_requests:[{number:387,head:{sha:head},base:{sha:other}}],...fields});
+  const ci=(...workflow_runs)=>unifiedCI(snapshot(...rows),{total_count:workflow_runs.length,workflow_runs},{...policyPR,mergeable:true});
+  const path='.github/workflows/ci.yml';
+  assert.equal(ci(r(1,path,{conclusion:'action_required'}),r(2,path)).outcome,'repair');
+  assert.equal(ci(r(3,path,{status:'queued',conclusion:null})).outcome,'waiting');
+  assert.equal(ci(r(3,path,{conclusion:'action_required',pull_requests:[]})).outcome,'approval');
+  const approval=ci(r(3,path,{conclusion:'action_required'}));
+  assert.equal(clearedCIWaits(approval).includes('workflow-approval'),false);
+  assert.deepEqual(clearedCIWaits(ci(r(3,path,{status:'queued'}))),[]);
+});
+test('actual protected transition gate blocks every mutation on policy rejection or drift',async()=>{
+  const candidate={...policyPR,mergeable:true,draft:true};
+  const deps={fresh:async()=>candidate,ci:async()=>({outcome:'passed'}),tip:async()=>other,
+    ancestry:async()=>true,checkout:async()=>other,run:async()=>{},passed:async()=>{},blocked:async()=>{}};
+  for(const action of ['ready','review','reconciliation','merge']) {
+    let mutations=0;
+    const transition=d=>protectedTransition(candidate,action,{gates:p=>confirmAllGates(p,d),mutate:async()=>{mutations++;return true;}});
+    for(const policy of trustedPolicyChecks) assert.equal(await transition({...deps,run:async n=>{if(n===policy)throw Error('policy denied');}}),false);
+    let calls=0;
+    assert.equal(await transition({...deps,tip:async()=>++calls===1?other:head}),false);
+    calls=0;
+    assert.equal(await transition({...deps,fresh:async()=>++calls<3?candidate:{...candidate,head:{...candidate.head,sha:other}}}),false);
+    assert.equal(mutations,0);
+    assert.equal(await transition(deps),true);
+    assert.equal(mutations,1);
+  }
+});
+test('final merge review gate rejects new thread, changed reference or review after policy execution',async()=>{
+  const candidate={...policyPR,user:{id:11307166}},story={number:350};
+  const meta={closingIssuesReferences:{nodes:[{number:350,repository:{nameWithOwner:'farbotkol/butterbox'}}]},
+    reviewThreads:{nodes:[]},reviewDecision:'APPROVED'};
+  let merged=0;
+  for(const changed of [{...meta,reviewThreads:{nodes:[{isResolved:false}]}},{...meta,closingIssuesReferences:{nodes:[]}},{...meta,reviewDecision:'CHANGES_REQUESTED'}]) {
+    assert.equal(await protectedTransition(candidate,'merge',{gates:async()=>candidate,
+      validate:()=>mergeReviewEligible(candidate,story,[review()],changed),mutate:async()=>++merged}),false);
+  }
+  assert.equal(merged,0);
+  assert.equal(mergeReviewEligible(candidate,story,[review()],meta),true);
+});
+test('uncertain writer reservations expire and capacity inventory failures remain isolated',async()=>{
+  const now=Date.parse('2026-12-02T04:00:00Z'),assigned=issue({assignees:[{id:198982749}],updated_at:new Date(now).toISOString()});
+  const old={...branchPR,created_at:'2026-12-02T01:00:00Z'};
+  const otherIssue={...assigned,number:350};
+  const linked=new Map([[assigned.number,[old]],[350,[{...old,number:388}]],[999,[{...old,number:999}]]]);
+  const called=[];
+  const activity=await collectWriterActivity([assigned,otherIssue],linked,{runs:async p=>{called.push(p.number);if(p.number===385)throw Error('inventory');return [];},comments:async()=>[],report:()=>{}});
+  assert.deepEqual(called,[385,388]);
+  assert.equal(freshWork([assigned,otherIssue],linked,now,activity),0);
+  activity.set(385,{active:true,last:0});
+  assert.equal(freshWork([assigned,otherIssue],linked,now,activity),1);
 });
