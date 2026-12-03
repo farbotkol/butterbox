@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueIssue, dependenciesComplete, checkState, checksRequired, independentReview,
-  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread, verificationDecision } from '../tools/delivery-controller/native-delivery.mjs';
+  blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread, verificationDecision,
+  ciDecision, trustedPolicyChecks, verifyTrustedPolicies, missingWorkflowRuns, deliveryWaitDecision } from '../tools/delivery-controller/native-delivery.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40);
 const repoUrl = 'https://api.github.com/repos/farbotkol/butterbox';
@@ -11,7 +12,7 @@ const issue = overrides => ({
   labels: [{ name: 'autonomy-ready' }, { name: 'P0.04' }], assignees: [], ...overrides,
 });
 const check = overrides => ({ name: 'verify', head_sha: head, id: 1,
-  app: { slug: 'github-actions' }, status: 'completed', conclusion: 'success', ...overrides });
+  app: { slug: 'github-actions', id:15368 }, status: 'completed', conclusion: 'success', ...overrides });
 const snapshot = (...runs) => ({ total_count: runs.length, check_runs: runs });
 const pr = { user: { id: 11307166 }, head: { sha: head } };
 const review = overrides => ({ id: 1, user: { id: 175728472, login: 'copilot-pull-request-reviewer[bot]' },
@@ -38,12 +39,14 @@ test('native dependency closure, not a controller audit marker, determines readi
 });
 
 test('required CI is successful only on the current head and trusted integration', () => {
-  assert.equal(checkState(snapshot(check({ head_sha: other })), 'verify', head), 'pending');
-  assert.equal(checkState(snapshot(check({ app: { slug: 'other-app' } })), 'verify', head), 'pending');
+  assert.equal(checkState(snapshot(check({ head_sha: other })), 'verify', head), 'missing');
+  assert.equal(checkState(snapshot(check({ app: { slug: 'other-app' } })), 'verify', head), 'missing');
+  assert.equal(checkState(snapshot(check({ app: { slug: 'github-actions', id:99 } })), 'verify', head), 'missing');
   assert.equal(checkState(snapshot(check(), check({ id: 2, conclusion: 'failure' })), 'verify', head), 'failure');
   assert.equal(checkState(snapshot(check()), 'verify', head), 'success');
   assert.throws(() => checkState({ total_count: 2, check_runs: [check()] }, 'verify', head));
-  assert.deepEqual(checksRequired, ['verify', 'database', 'database-smoke', 'product-criteria', 'targeted', 'guard', 'check']);
+  assert.deepEqual(checksRequired,['verify','database','database-smoke','product-criteria','targeted']);
+  assert.deepEqual(trustedPolicyChecks,['guard','check']);
 });
 
 test('native review is independent, exact-head and cannot be the implementing agent', () => {
@@ -195,4 +198,58 @@ test('observed alternative approval wording still requires explicit individual r
   const newer=approvedBody.replace('There are no active review issues','No active review issues were identified');
   assert.equal(reviewThreadDecision(thread(),[currentReview(newer+section('1 resolved since last review',item))],reviewPR),'verified');
   assert.equal(reviewThreadDecision(thread(),[currentReview(newer+section('1 open issue',item))],reviewPR),'uncertain');
+});
+
+test('CI missing and skipped never pass, real failures trigger repair, active CI waits',()=>{
+  const rows=checksRequired.map((name,id)=>check({name,id:id+1}));
+  const set=(name,fields)=>rows.map(c=>c.name===name?{...c,...fields}:c);
+  const decide=(r,mergeable=true)=>ciDecision(snapshot(...r),head,mergeable);
+  assert.equal(decide(rows).outcome,'passed');
+  assert.equal(decide(rows,null).outcome,'mergeability');
+  assert.equal(decide(rows,false).outcome,'repair');
+  assert.deepEqual(decide(rows.slice(0,-1)).missing,['targeted']);
+  assert.equal(decide(rows.slice(0,-1)).outcome,'blocked');
+  assert.equal(decide(set('verify',{conclusion:'skipped'})).outcome,'blocked');
+  assert.equal(decide(set('verify',{conclusion:null})).states.verify,'unknown');
+  assert.equal(decide(set('verify',{conclusion:'failure'}).slice(0,-1)).outcome,'repair');
+  assert.equal(decide(set('verify',{status:'in_progress'})).outcome,'waiting');
+  assert.equal(decide(set('verify',{conclusion:'failure'}).map(c=>c.name==='targeted'?{...c,status:'queued'}:c)).outcome,'waiting');
+});
+const policyPR={number:387,state:'open',head:{sha:head,ref:'copilot/roster'},base:{sha:other,ref:'copilot/Development'}};
+test('trusted base policy execution requires both policies and exact unchanged head/base',async()=>{
+  const seen=[],deps={read:async()=>policyPR,checkout:async()=>other,run:async n=>seen.push(n)};
+  await verifyTrustedPolicies(policyPR,deps);
+  assert.deepEqual(seen,['guard','check']);
+  seen.length=0;
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,checkout:async()=>head}),/checkout/);
+  assert.deepEqual(seen,[]);
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,run:async n=>{seen.push(n);throw Error('policy failed');}}),/policy failed/);
+  assert.deepEqual(seen,['guard']);
+  seen.length=0;let reads=0;
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,read:async()=>++reads===1?policyPR:{...policyPR,head:{...policyPR.head,sha:other}}}),/changed during/);
+  assert.deepEqual(seen,['guard']);
+});
+test('missing CI recovery only chooses completed exact-head attributable PR workflow',()=>{
+  const run=(fields={})=>({id:12,path:'.github/workflows/ci.yml',event:'pull_request',head_sha:head,head_branch:policyPR.head.ref,
+    head_repository:{full_name:'farbotkol/butterbox'},status:'completed',pull_requests:[{number:387,head:{sha:head},base:{sha:other}}],...fields});
+  const decide=(...runs)=>missingWorkflowRuns({total_count:runs.length,workflow_runs:runs},policyPR,['verify','database']);
+  assert.deepEqual(decide(run()),[{id:12,path:'.github/workflows/ci.yml'}]);
+  assert.deepEqual(decide(run(),run({id:13,status:'in_progress'})),[]);
+  assert.deepEqual(decide(run({head_sha:other}),run({event:'workflow_dispatch'}),run({head_branch:'copilot/other'}),run({pull_requests:[{number:393,head:{sha:head},base:{sha:other}}]})),[]);
+});
+test('durable exact-head waits reserve once and escalate without trusting owner or agent markers',()=>{
+  const now=Date.parse('2026-12-03T01:00:00Z');
+  const marker=(kind,phase,age,fields={})=>({user:{id:41898282},created_at:new Date(now-age*60000).toISOString(),
+    body:'<!-- butterbox-delivery-wait:'+head+':'+kind+':'+phase+' -->\nrecord',...fields});
+  const decide=(comments,kind='ci-missing')=>deliveryWaitDecision({comments,head,kind,now});
+  const first=marker('ci-missing','observed',35);
+  assert.equal(decide([]),'record');
+  assert.equal(decide([marker('ci-missing','observed',20)]),'waiting');
+  assert.equal(decide([first]),'recover');
+  assert.equal(decide([first,marker('ci-missing','recovery-reserved',3)]),'waiting');
+  assert.equal(decide([marker('ci-missing','observed',45)]),'escalate');
+  assert.equal(decide([first,marker('ci-missing','escalated',1)]),'escalated');
+  assert.equal(decide([marker('ci-missing','observed',50,{user:{id:11307166}})]),'record');
+  assert.equal(decide([marker('writer-unknown','observed',30)],'writer-unknown'),'escalate');
+  assert.equal(decide([],'repair-exhausted'),'escalate');
 });

@@ -1,6 +1,10 @@
 // Native issue assignment, review, CI repair and exact-head merge.
 // GitHub issues and PRs are the only runtime state. No leases or agent-task inventory.
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { nativeLimits } from './native-repair.mjs';
 import { ownerApprovedQueueLabels, queuePriority } from './queue.mjs';
 import { productScope, scopedProductFiles, readProductDiff, standingPolicyDigest, standingPolicyPrompt } from './product.mjs';
@@ -12,7 +16,16 @@ const labels = issue => (issue.labels ?? []).map(x => x.name.toLowerCase());
 const sha = value => /^[a-f0-9]{40}$/.test(value ?? '');
 const copilotAssigned = issue => issue.assignees?.some(x => x.id === coder);
 const blocked = ['blocked', 'hold', 'external', 'needs-owner', 'parked', 'autonomy-parked'];
-export const checksRequired = ['verify', 'database', 'database-smoke', 'product-criteria', 'targeted', 'guard', 'check'];
+// The pull_request_target policies are not product-head check runs.
+// Execute both from the trusted Development checkout instead.
+export const checksRequired = Object.freeze(['verify','database','database-smoke','product-criteria','targeted']);
+export const trustedPolicyChecks = Object.freeze(['guard','check']);
+const policyScripts = {guard:'tools/agent-evidence/check-managed-files.mjs',check:'tools/agent-controller/check-pr-coordination.mjs'};
+const workflowForCheck = {verify:'.github/workflows/ci.yml',database:'.github/workflows/ci.yml','database-smoke':'.github/workflows/fast-database-candidate.yml','product-criteria':'.github/workflows/product-criteria.yml',targeted:'.github/workflows/change-aware-browser.yml'};
+const activeChecks = new Set(['queued','in_progress','requested','waiting','pending']);
+const failedChecks = new Set(['failure','cancelled','timed_out','action_required','startup_failure','stale']);
+const terminalChecks = new Set(['success','skipped','neutral',...failedChecks]);
+const trustedRoot = fileURLToPath(new URL('../../',import.meta.url));
 
 // Restrict the first rollout to the already authorized UX epic, not arbitrary new issues.
 export function queueIssue(issue) {
@@ -31,8 +44,57 @@ export function checkState(snapshot, name, head) {
   if (!Array.isArray(snapshot.check_runs) || snapshot.total_count !== snapshot.check_runs.length)
     throw new Error('Incomplete exact-head check list');
   const latest = snapshot.check_runs.filter(c => c.name === name && c.head_sha === head &&
-    c.app?.slug === 'github-actions').sort((a, b) => b.id - a.id)[0];
-  return latest?.status === 'completed' ? latest.conclusion : 'pending';
+    c.app?.slug === 'github-actions' && c.app?.id===15368).sort((a,b)=>b.id-a.id)[0];
+  if(!latest) return 'missing';
+  if(latest.status==='completed') return terminalChecks.has(latest.conclusion)?latest.conclusion:'unknown';
+  return activeChecks.has(latest.status)?latest.status:'unknown';
+}
+
+export function ciDecision(snapshot,head,mergeable) {
+  const states=Object.fromEntries(checksRequired.map(n=>[n,checkState(snapshot,n,head)]));
+  const names=predicate=>checksRequired.filter(n=>predicate(states[n]));
+  const running=names(s=>activeChecks.has(s)),failed=names(s=>failedChecks.has(s)),missing=names(s=>s==='missing');
+  const blocked=names(s=>['unknown','neutral','skipped'].includes(s));
+  const outcome=running.length?'waiting':failed.length||mergeable===false?'repair':
+    missing.length||blocked.length?'blocked':mergeable!==true?'mergeability':'passed';
+  return {states,running,failed,missing,blocked,outcome};
+}
+export function samePolicyHead(pr,current) {
+  return current?.state==='open' && current.number===pr.number && sha(pr.head?.sha) && sha(pr.base?.sha) &&
+    current.head?.sha===pr.head.sha && current.base?.sha===pr.base.sha && current.base?.ref===base && pr.base.ref===base;
+}
+export async function verifyTrustedPolicies(pr,{read,checkout,run}) {
+  if(!samePolicyHead(pr,await read())||await checkout()!==pr.base.sha)
+    throw new Error('Trusted checkout or PR head/base changed');
+  for(const name of trustedPolicyChecks) {
+    await run(name,pr);
+    if(!samePolicyHead(pr,await read())) throw new Error('PR changed during trusted policy '+name);
+  }
+}
+export function missingWorkflowRuns(snapshot,pr,missing) {
+  if(!Array.isArray(snapshot.workflow_runs)||snapshot.total_count!==snapshot.workflow_runs.length)
+    throw new Error('Incomplete exact-head workflow inventory');
+  return [...new Set(missing.map(n=>workflowForCheck[n]).filter(Boolean))].flatMap(path=>{
+    const latest=snapshot.workflow_runs.filter(r=>r.path===path&&r.event==='pull_request'&&r.head_sha===pr.head.sha&&
+      r.head_branch===pr.head.ref&&r.head_repository?.full_name===repo&&Number.isSafeInteger(r.id)&&r.id>0&&
+      r.pull_requests?.some(p=>p.number===pr.number&&p.head?.sha===pr.head.sha&&p.base?.sha===pr.base.sha))
+      .sort((a,b)=>b.id-a.id)[0];
+    return latest?.status==='completed'?[{id:latest.id,path}]:[];
+  });
+}
+const waitMarker=(head,kind,phase)=>'<!-- butterbox-delivery-wait:'+head+':'+kind+':'+phase+' -->';
+export function deliveryWaitDecision({comments,head,kind,now}) {
+  const own=comments.filter(c=>c.user?.id===verificationActor);
+  const has=phase=>own.some(c=>c.body?.startsWith(waitMarker(head,kind,phase)+'\n'));
+  if(has('escalated')) return 'escalated';
+  if(['repair-unconfirmed','repair-exhausted'].includes(kind)) return 'escalate';
+  const record=own.find(c=>c.body?.startsWith(waitMarker(head,kind,'observed')+'\n'));
+  if(!record) return 'record';
+  const age=now-Date.parse(record.created_at);
+  if(!Number.isFinite(age)||age<0) throw new Error('Invalid delivery wait timestamp');
+  if(age>=(kind==='writer-unknown'?30:45)*60000) return 'escalate';
+  if(kind==='ci-missing'&&age>=30*60000&&!has('recovery-reserved')) return 'recover';
+  return 'waiting';
 }
 
 export function independentReview(reviews, pr) {
@@ -136,7 +198,7 @@ async function followup(pr,issue,runs,kind,diagnostic) {
   const limits=nativeLimits(process.env);
   const comments=await paged('/issues/'+pr.number+'/comments');
   const decision=repairDecision({runs,comments,now:Date.now(),limits,head:pr.head.sha});
-  if(decision==='unconfirmed') throw new Error('Native followup did not produce an observable session; retain PR');
+  if(decision==='unconfirmed'||decision==='exhausted') return recordDeliveryWait(pr,'repair-'+decision,'Native repair '+decision+'; no competing writer started');
   if(decision!=='request') {
     console.log('NATIVE_RECOVERY_'+decision.toUpperCase()+' PR #'+pr.number);
     return false;
@@ -163,7 +225,7 @@ async function followup(pr,issue,runs,kind,diagnostic) {
 }
 
 const auth = { read: process.env.GITHUB_TOKEN, user: process.env.COPILOT_AGENT_USER_TOKEN };
-async function request(path, { method = 'GET', body, token = auth.read, missing = false } = {}) {
+async function request(path, { method = 'GET', body, token = auth.read, missing = false, empty = false } = {}) {
   const url = 'https://api.github.com' + path;
   const response = await fetch(url, {
     method, redirect: 'error', signal: AbortSignal.timeout(25000),
@@ -174,7 +236,7 @@ async function request(path, { method = 'GET', body, token = auth.read, missing 
   });
   if (missing && response.status === 404) return null;
   if (!response.ok) throw new Error(method + ' ' + path.split('?')[0] + ' HTTP ' + response.status);
-  return response.status === 204 || response.status === 202 ? null : response.json();
+  return empty || response.status === 204 || response.status === 202 ? null : response.json();
 }
 const gh = (path, method = 'GET', body, token = auth.read) =>
   request('/repos/' + repo + path, { method, body, token });
@@ -187,6 +249,88 @@ async function paged(path) {
     if (batch.length < 100) return rows;
   }
   throw new Error('GitHub list exceeded pagination limit');
+}
+
+function logDecision(pr,decision,details={}) {
+  console.log('PR #'+pr.number+' '+decision+' '+JSON.stringify(details));
+}
+function diagnostic(value) { return String(value??'').replace(/[\r\n\x00-\x1f\x7f]+/g,' ').slice(0,500); }
+const exactChecks=pr=>gh('/commits/'+pr.head.sha+'/check-runs?filter=latest&per_page=100');
+function runTrustedPolicy(name,pr) {
+  const dir=mkdtempSync(join(tmpdir(),'butterbox-policy-')),event=join(dir,'event.json');
+  try {
+    writeFileSync(event,JSON.stringify({pull_request:{number:pr.number,head:{sha:pr.head.sha},base:{sha:pr.base.sha,ref:base}}}),{mode:0o600});
+    // Only fixed trusted base scripts; no PR checkout, shell or agent token.
+    execFileSync(process.execPath,[join(trustedRoot,policyScripts[name])],{
+      cwd:trustedRoot,encoding:'utf8',timeout:90000,maxBuffer:2*1024*1024,
+      env:{PATH:process.env.PATH,HOME:process.env.HOME,GH_TOKEN:auth.read,GITHUB_REPOSITORY:repo,GITHUB_EVENT_PATH:event},
+      stdio:['ignore','pipe','pipe']
+    });
+  } catch(error) {
+    throw new Error('Trusted policy '+name+' did not pass (exit '+(error.status??'unknown')+')');
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+}
+async function recordDeliveryWait(pr,kind,detail,missing=[]) {
+  const comments=await paged('/issues/'+pr.number+'/comments');
+  const decision=deliveryWaitDecision({comments,head:pr.head.sha,kind,now:Date.now()});
+  logDecision(pr,'DELIVERY_WAIT_'+decision.toUpperCase(),{kind,detail});
+  if(!['record','recover','escalate'].includes(decision)) return false;
+  if(!samePolicyHead(pr,await gh('/pulls/'+pr.number))) return false;
+  const save=async(phase,description)=>{
+    const body=waitMarker(pr.head.sha,kind,phase)+'\n'+description;
+    const saved=await gh('/issues/'+pr.number+'/comments','POST',{body});
+    if(saved?.user?.id!==verificationActor||saved.body!==body) throw new Error('Delivery wait reservation not confirmed');
+  };
+  if(decision==='record') {
+    await save('observed','Delivery controller is waiting on '+kind+': '+diagnostic(detail)+'. Required gates remain enforced.');
+    return false;
+  }
+  if(decision==='escalate') {
+    await save('escalated','@farbotkol Delivery controller cannot advance this exact commit: '+diagnostic(detail)+'. Investigate '+kind+'. Required gates remain enforced.');
+    return false;
+  }
+  const fresh=await verifyFresh(pr);
+  if(!samePolicyHead(pr,fresh)) return false;
+  const ci=ciDecision(await exactChecks(pr),pr.head.sha,fresh.mergeable);
+  if(ci.outcome!=='blocked'||!ci.missing.length) return false;
+  const inventory=await gh('/actions/runs?head_sha='+pr.head.sha+'&event=pull_request&per_page=100');
+  const candidate=missingWorkflowRuns(inventory,pr,ci.missing.filter(n=>missing.includes(n)))[0];
+  // One reservation per head. Never dispatch a different workflow or retry an ambiguous mutation.
+  await save('recovery-reserved','Bounded missing-CI recovery: '+(candidate?'rerun exact-head PR workflow '+candidate.id:'no safely attributable completed PR workflow exists')+'.');
+  if(!candidate) return false;
+  const live=await verifyFresh(pr);
+  if(!samePolicyHead(pr,live)) return false;
+  const evidence=ciDecision(await exactChecks(pr),pr.head.sha,live.mergeable);
+  if(evidence.outcome!=='blocked'||!evidence.missing.some(n=>workflowForCheck[n]===candidate.path)) return false;
+  try {
+    await request('/repos/'+repo+'/actions/runs/'+candidate.id+'/rerun',{method:'POST',token:auth.user,empty:true});
+    logDecision(pr,'CI_WORKFLOW_RERUN_REQUESTED',{id:candidate.id});
+    return true;
+  } catch(error) {
+    logDecision(pr,'CI_WORKFLOW_RERUN_UNCONFIRMED',{id:candidate.id,reason:diagnostic(error.message)});
+    return false;
+  }
+}
+async function confirmAllGates(pr) {
+  const before=await verifyFresh(pr);
+  if(!samePolicyHead(pr,before)||ciDecision(await exactChecks(pr),pr.head.sha,before.mergeable).outcome!=='passed') {
+    logDecision(pr,'GATE_EVIDENCE_CHANGED');return null;
+  }
+  try {
+    await verifyTrustedPolicies(pr,{
+      read:()=>verifyFresh(pr),
+      checkout:()=>execFileSync('git',['rev-parse','HEAD'],{cwd:trustedRoot,encoding:'utf8',timeout:10000}).trim(),
+      run:runTrustedPolicy
+    });
+    logDecision(pr,'TRUSTED_POLICY_PASSED',{head:pr.head.sha,base:pr.base.sha,checks:trustedPolicyChecks});
+  } catch(error) {
+    await recordDeliveryWait(pr,'trusted-policy',diagnostic(error.message));return null;
+  }
+  const after=await verifyFresh(pr);
+  if(!samePolicyHead(pr,after)||ciDecision(await exactChecks(pr),pr.head.sha,after.mergeable).outcome!=='passed') {
+    logDecision(pr,'GATE_EVIDENCE_CHANGED');return null;
+  }
+  return after;
 }
 
 // Use documented native APIs rather than an opaque CLI exit code. The
@@ -283,14 +427,13 @@ async function pullMeta(pr, detailed = false) {
 }
 
 async function reconciliationSnapshot(pr) {
-  const fresh = await verifyFresh(pr);
-  const checks = await gh('/commits/' + pr.head.sha + '/check-runs?filter=latest&per_page=100');
+  const fresh = await confirmAllGates(pr);
   const reviews = await paged('/pulls/' + pr.number + '/reviews');
   const meta = await pullMeta(pr,true);
   return { reviews, threads: meta.reviewThreads.nodes,
-    eligible: fresh.draft === false && fresh.mergeable === true &&
-      fresh.base.sha === pr.base.sha && checksRequired.every(n => checkState(checks,n,pr.head.sha) === 'success') &&
-      independentReview(reviews,pr) && !blockingReview(reviews) && meta.reviewDecision !== 'CHANGES_REQUESTED' };
+    eligible: Boolean(fresh && fresh.draft===false && fresh.mergeable===true &&
+      fresh.base.sha===pr.base.sha && independentReview(reviews,pr) &&
+      !blockingReview(reviews) && meta.reviewDecision!=='CHANGES_REQUESTED') };
 }
 
 // Verification reservations are independent of coding repair requests. Count
@@ -374,13 +517,16 @@ async function agentMerge(pr) {
 
 async function advance(pr, issue) {
   const path = '/pulls/' + pr.number;
-  if (!await approved(issue) || !copilotAssigned(issue)) return;
+  if (!await approved(issue) || !copilotAssigned(issue)) {
+    logDecision(pr,'AUTHORIZATION_OR_DEPENDENCY_BLOCKED',{issue:issue.number});return false;
+  }
   const scope = productScope(issue, undefined, standingPolicyDigest);
   if (!scope) throw new Error('Missing standing scope');
   const runs=await branchRuns(pr);
   const writer=writerState(runs,pr);
   if(writer!=='stopped') {
-    console.log('PR #'+pr.number+' native writer '+writer);
+    logDecision(pr,'NATIVE_WRITER_'+writer.toUpperCase());
+    if(writer==='unknown') await recordDeliveryWait(pr,'writer-unknown','Native session stop is not proven');
     return false;
   }
   if(pr.changed_files===0) {
@@ -389,23 +535,14 @@ async function advance(pr, issue) {
   }
   scopedProductFiles(scope, await readProductDiff(paged, gh, pr));
   const head = pr.head.sha;
-  const checks = await gh('/commits/' + head + '/check-runs?filter=latest&per_page=100');
-  const states = checksRequired.map(name => checkState(checks, name, head));
-  const failing = states.some(state => ['failure', 'cancelled', 'timed_out', 'action_required'].includes(state));
-  if (states.includes('pending')) return false;
-  if (pr.draft && !failing && pr.mergeable!==false) {
-    // A successful historical coding session plus stopped writer and scoped
-    // diff is enough to leave draft; CI and review still gate merging.
-    await verifyFresh(pr);
-    await ready(pr);
-    console.log('PR #' + pr.number + ' ready for native review');
-    return true;
-  }
-  if (failing || pr.mergeable === false) {
+  const ci=ciDecision(await exactChecks(pr),head,pr.mergeable);
+  logDecision(pr,'CI_'+ci.outcome.toUpperCase(),{head,states:ci.states,mergeable:pr.mergeable});
+  if(ci.outcome==='waiting') return false;
+  if(ci.outcome==='repair') {
     const native=runs.filter(r=>r.name==='Agent Merge on PR #'+pr.number);
     const comments=await paged('/issues/'+pr.number+'/comments');
     const decision=repairDecision({runs,comments,now:Date.now(),limits:nativeLimits(process.env),head});
-    if(decision==='unconfirmed') throw new Error('Native followup did not produce an observable session; retain PR');
+    if(decision==='unconfirmed'||decision==='exhausted') return recordDeliveryWait(pr,'repair-'+decision,'Native repair '+decision+'; no competing writer started');
     if(decision!=='request') {
       console.log('NATIVE_RECOVERY_'+decision.toUpperCase()+' PR #'+pr.number);
       return false;
@@ -417,9 +554,15 @@ async function advance(pr, issue) {
     }
     return followup(pr,issue,runs,'ci','Repair failed CI or merge conflicts on exact head '+head+'. Inspect failed GitHub Actions logs and reproduce failures. Do not weaken tests.');
   }
-  if (states.some(state => state !== 'success') || pr.mergeable !== true) {
-    console.log('PR #' + pr.number + ' waiting for exact-head CI or GitHub mergeability');
-    return false;
+  if(ci.outcome==='blocked') return recordDeliveryWait(pr,ci.missing.length?'ci-missing':'ci-non-success',JSON.stringify(ci.states),ci.missing);
+  if(ci.outcome==='mergeability') return recordDeliveryWait(pr,'mergeability-unknown','GitHub has not confirmed mergeability');
+  const gated=await confirmAllGates(pr);
+  if(!gated) return false;
+  if(pr.draft) {
+    if(!gated.draft) {logDecision(pr,'DRAFT_CHANGED');return false;}
+    await ready(pr);
+    console.log('PR #' + pr.number + ' ready for native review');
+    return true;
   }
   const relation = await gh('/compare/' + pr.base.sha + '...' + head);
   if (!Number.isSafeInteger(relation.behind_by)) throw new Error('Missing base comparison');
@@ -479,6 +622,7 @@ async function advance(pr, issue) {
     }
     const uncertain = outstandingThreads.filter(t => t.decision === 'uncertain');
     if (uncertain.length) return requestThreadVerification(pr,uncertain.map(t=>t.id));
+    logDecision(pr,'HUMAN_REVIEW_THREAD_BLOCKED');
     return false; // Human conversations require human disposition.
   }
   const agentPath='/agents/repos/'+repo+'/pulls/'+pr.number+'/agent-merge';
@@ -488,9 +632,11 @@ async function advance(pr, issue) {
     if(await request(agentPath,{token:auth.user,missing:true})!==null) throw new Error('Agent Merge disarm unconfirmed');
     return true;
   }
-  const fresh = await verifyFresh(pr);
-  if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== head ||
-    fresh.base.sha !== pr.base.sha || fresh.base.ref !== base || fresh.mergeable !== true) return false;
+  const fresh = await confirmAllGates(pr);
+  if (!fresh || fresh.state !== 'open' || fresh.draft || fresh.head.sha !== head ||
+    fresh.base.sha !== pr.base.sha || fresh.base.ref !== base || fresh.mergeable !== true) {
+    logDecision(pr,'FINAL_MERGE_EVIDENCE_CHANGED');return false;
+  }
   // Do not enable persistent auto-merge on an unreviewed future head. GitHub's
   // native merge endpoint enforces its ruleset and refuses a changed head.
   const merged = await gh(path + '/merge', 'PUT', { sha: head, merge_method: 'squash' });
@@ -545,13 +691,19 @@ export async function main() {
   const eligible=[];
   for (const issue of ordered) {
     const matches=linked.get(issue.number)??[];
-    if(matches.length!==1||matches[0].closingRefCount!==1) continue;
+    if(matches.length!==1||matches[0].closingRefCount!==1) {
+      if(copilotAssigned(issue)||matches.length) console.log('Issue #'+issue.number+' PR_LINKAGE_WAIT '+matches.length);
+      continue;
+    }
     if(earlierConflict(issue)) { console.log('Issue #'+issue.number+' waiting for earlier overlapping story'); continue; }
     eligible.push({pr:matches[0],issue});
   }
-  if(await advanceBatch(eligible,({pr,issue})=>advance(pr,issue))) return;
-  if (freshWork(issues, linked) >= 2) {
-    console.log('Two recent native assignments; allow those to progress');
+  const advanced=await advanceBatch(eligible,({pr,issue})=>advance(pr,issue));
+  const occupied=freshWork(issues,linked);
+  console.log('DELIVERY_SUMMARY '+JSON.stringify({eligible:eligible.map(x=>x.pr.number),advanced,occupied,capacity:2}));
+  if(advanced) return; // Re-read base and queue next cycle before assigning.
+  if (occupied >= 2) {
+    console.log('Two recent native assignments; no new assignment this cycle');
     return;
   }
   const candidates = issues.filter(i => i.assignees?.length === 0 && !linked.has(i.number))
