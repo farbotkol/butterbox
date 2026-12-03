@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pullRequestConflicts, pullRequestAdvisories } from '../agent-controller/component-coordination.mjs';
 import { nativeLimits } from './native-repair.mjs';
 import { ownerApprovedQueueLabels, queuePriority } from './queue.mjs';
 import { productScope, scopedProductFiles, readProductDiff, standingPolicyDigest, standingPolicyPrompt } from './product.mjs';
@@ -23,8 +24,8 @@ export const trustedPolicyChecks = Object.freeze(['guard','check']);
 const policyScripts = {guard:'tools/agent-evidence/check-managed-files.mjs',check:'tools/agent-controller/check-pr-coordination.mjs'};
 const workflowForCheck = {verify:'.github/workflows/ci.yml',database:'.github/workflows/ci.yml','database-smoke':'.github/workflows/fast-database-candidate.yml','product-criteria':'.github/workflows/product-criteria.yml',targeted:'.github/workflows/change-aware-browser.yml'};
 const activeChecks = new Set(['queued','in_progress','requested','waiting','pending']);
-const failedChecks = new Set(['failure','cancelled','timed_out','action_required','startup_failure','stale']);
-const terminalChecks = new Set(['success','skipped','neutral',...failedChecks]);
+const failedChecks = new Set(['failure','cancelled','timed_out','startup_failure','stale']);
+const terminalChecks = new Set(['success','skipped','neutral','action_required',...failedChecks]);
 const trustedRoot = fileURLToPath(new URL('../../',import.meta.url));
 
 // Restrict the first rollout to the already authorized UX epic, not arbitrary new issues.
@@ -55,7 +56,7 @@ export function ciDecision(snapshot,head,mergeable) {
   const names=predicate=>checksRequired.filter(n=>predicate(states[n]));
   const running=names(s=>activeChecks.has(s)),failed=names(s=>failedChecks.has(s)),missing=names(s=>s==='missing');
   const blocked=names(s=>['unknown','neutral','skipped'].includes(s));
-  const outcome=running.length?'waiting':failed.length||mergeable===false?'repair':
+  const outcome=names(s=>s==='action_required').length?'approval':running.length?'waiting':failed.length||mergeable===false?'repair':
     missing.length||blocked.length?'blocked':mergeable!==true?'mergeability':'passed';
   return {states,running,failed,missing,blocked,outcome};
 }
@@ -63,13 +64,18 @@ export function samePolicyHead(pr,current) {
   return current?.state==='open' && current.number===pr.number && sha(pr.head?.sha) && sha(pr.base?.sha) &&
     current.head?.sha===pr.head.sha && current.base?.sha===pr.base.sha && current.base?.ref===base && pr.base.ref===base;
 }
-export async function verifyTrustedPolicies(pr,{read,checkout,run}) {
-  if(!samePolicyHead(pr,await read())||await checkout()!==pr.base.sha)
+export async function verifyTrustedPolicies(pr,{read,checkout,tip,ancestry,run}) {
+  const current=await tip();
+  if(!sha(current)||!samePolicyHead(pr,await read())||await checkout()!==current)
     throw new Error('Trusted checkout or PR head/base changed');
+  if(pr.base.sha!==current && !await ancestry(pr.base.sha,current))
+    throw new Error('Reported PR base is not an ancestor of live Development');
   for(const name of trustedPolicyChecks) {
-    await run(name,pr);
-    if(!samePolicyHead(pr,await read())) throw new Error('PR changed during trusted policy '+name);
+    await run(name,pr,current);
+    if(!samePolicyHead(pr,await read())||await tip()!==current)
+      throw new Error('PR or Development changed during trusted policy '+name);
   }
+  return current;
 }
 export function missingWorkflowRuns(snapshot,pr,missing) {
   if(!Array.isArray(snapshot.workflow_runs)||snapshot.total_count!==snapshot.workflow_runs.length)
@@ -79,21 +85,32 @@ export function missingWorkflowRuns(snapshot,pr,missing) {
       r.head_branch===pr.head.ref&&r.head_repository?.full_name===repo&&Number.isSafeInteger(r.id)&&r.id>0&&
       r.pull_requests?.some(p=>p.number===pr.number&&p.head?.sha===pr.head.sha&&p.base?.sha===pr.base.sha))
       .sort((a,b)=>b.id-a.id)[0];
-    return latest?.status==='completed'?[{id:latest.id,path}]:[];
+    return latest?.status==='completed'&&['success','failure','cancelled','timed_out','startup_failure','stale','neutral','skipped'].includes(latest.conclusion)?[{id:latest.id,path}]:[];
   });
 }
 const waitMarker=(head,kind,phase)=>'<!-- butterbox-delivery-wait:'+head+':'+kind+':'+phase+' -->';
-export function deliveryWaitDecision({comments,head,kind,now}) {
+function waitEpisode(comments,head,kind) {
   const own=comments.filter(c=>c.user?.id===verificationActor);
-  const has=phase=>own.some(c=>c.body?.startsWith(waitMarker(head,kind,phase)+'\n'));
-  if(has('escalated')) return 'escalated';
+  const phase=c=>['observed','cleared','escalated','recovery-reserved'].find(p=>c.body?.startsWith(waitMarker(head,kind,p)+'\n'));
+  const records=own.filter(phase).map(c=>({phase:phase(c),at:Date.parse(c.created_at),id:c.id??0}));
+  if(records.some(c=>!Number.isFinite(c.at))) throw new Error('Invalid delivery wait timestamp');
+  records.sort((a,b)=>a.at-b.at||a.id-b.id);
+  const lastClear=records.findLastIndex(c=>c.phase==='cleared');
+  const episode=records.slice(lastClear+1);
+  return {episode,reserved:records.some(c=>c.phase==='recovery-reserved')};
+}
+export function deliveryWaitDecision({comments,head,kind,now}) {
+  const {episode,reserved}=waitEpisode(comments,head,kind);
+  if(episode.some(c=>c.phase==='escalated')) return 'escalated';
   if(['repair-unconfirmed','repair-exhausted'].includes(kind)) return 'escalate';
-  const record=own.find(c=>c.body?.startsWith(waitMarker(head,kind,'observed')+'\n'));
+  const record=episode.find(c=>c.phase==='observed');
   if(!record) return 'record';
-  const age=now-Date.parse(record.created_at);
+  const age=now-record.at;
   if(!Number.isFinite(age)||age<0) throw new Error('Invalid delivery wait timestamp');
+  // Recovery is eligible after 30 minutes even when a scheduled run is late.
+  // Keep the one-shot recovery budget per head across separate incidents.
+  if(kind==='ci-missing'&&age>=30*60000&&!reserved) return 'recover';
   if(age>=(kind==='writer-unknown'?30:45)*60000) return 'escalate';
-  if(kind==='ci-missing'&&age>=30*60000&&!has('recovery-reserved')) return 'recover';
   return 'waiting';
 }
 
@@ -113,11 +130,28 @@ export function blockingReview(reviews) {
   return [...latest.values()].includes('CHANGES_REQUESTED');
 }
 
-export function freshWork(issues, linked, now = Date.now()) {
-  // One stalled issue never owns the queue. Limit fresh concurrent work to two;
-  // an old assignment is not reassigned or deleted merely because time elapsed.
-  return issues.filter(i => copilotAssigned(i) && Math.max(Date.parse(i.updated_at) || 0,
-    ...((linked.get(i.number) ?? []).map(p => Date.parse(p.updated_at) || 0))) > now - 90 * 60000).length;
+export function freshWork(issues,linked,now=Date.now(),activity=new Map()) {
+  // PR updates and controller comments are not evidence of writer progress.
+  return issues.filter(i=>{
+    if(!copilotAssigned(i)) return false;
+    const matches=linked.get(i.number)??[];
+    if(!matches.length) return (Date.parse(i.updated_at)||0)>now-90*60000;
+    return matches.some(p=>{
+      const evidence=activity.get(p.number);
+      // Unknown inventory or an unconfirmed request is conservatively occupied.
+      if(!evidence||evidence.active||evidence.unconfirmed) return true;
+      return evidence.last>now-90*60000;
+    });
+  }).length;
+}
+export function writerActivity(pr,runs,comments) {
+  const writers=runs.filter(r=>isNativeWriter(r,pr));
+  const state=writerState(runs,pr);
+  const requests=comments.filter(c=>c.user?.id===owner&&
+    (/^<!-- butterbox-recovery:(?:ci|review|resume):[a-f0-9]{40}:\d+ -->/.test(c.body??'')||/^@copilot\b/i.test(c.body??'')));
+  const lastRequest=Math.max(0,...requests.map(c=>Date.parse(c.created_at)||0));
+  const unconfirmed=lastRequest>0&&!writers.some(r=>commentRun(r)&&Date.parse(r.created_at)>=lastRequest-1000);
+  return {active:state!=='stopped',unconfirmed,last:Math.max(0,lastRequest,...writers.map(r=>Date.parse(r.updated_at??r.created_at)||0))};
 }
 
 // Use the actual branch run history, not a check attached to a previous commit.
@@ -270,6 +304,17 @@ function runTrustedPolicy(name,pr) {
     throw new Error('Trusted policy '+name+' did not pass (exit '+(error.status??'unknown')+')');
   } finally { rmSync(dir,{recursive:true,force:true}); }
 }
+async function clearDeliveryWaits(pr,kinds) {
+  if(!kinds.length) return;
+  const comments=await paged('/issues/'+pr.number+'/comments');
+  const open=kinds.filter(kind=>waitEpisode(comments,pr.head.sha,kind).episode.length);
+  if(!open.length||!samePolicyHead(pr,await gh('/pulls/'+pr.number))) return;
+  for(const kind of open) {
+    const body=waitMarker(pr.head.sha,kind,'cleared')+'\nDelivery wait condition cleared.';
+    const saved=await gh('/issues/'+pr.number+'/comments','POST',{body});
+    if(saved?.user?.id!==verificationActor||saved.body!==body) throw new Error('Delivery wait clearance not confirmed');
+  }
+}
 async function recordDeliveryWait(pr,kind,detail,missing=[]) {
   const comments=await paged('/issues/'+pr.number+'/comments');
   const decision=deliveryWaitDecision({comments,head:pr.head.sha,kind,now:Date.now()});
@@ -295,6 +340,9 @@ async function recordDeliveryWait(pr,kind,detail,missing=[]) {
   if(ci.outcome!=='blocked'||!ci.missing.length) return false;
   const inventory=await gh('/actions/runs?head_sha='+pr.head.sha+'&event=pull_request&per_page=100');
   const candidate=missingWorkflowRuns(inventory,pr,ci.missing.filter(n=>missing.includes(n)))[0];
+  if(inventory.workflow_runs.some(r=>r.head_sha===pr.head.sha&&r.conclusion==='action_required'&&r.head_branch===pr.head.ref&&Object.values(workflowForCheck).includes(r.path))) {
+    return recordDeliveryWait(pr,'workflow-approval','Exact-head workflow is awaiting approval; no recovery reservation consumed');
+  }
   // One reservation per head. Never dispatch a different workflow or retry an ambiguous mutation.
   await save('recovery-reserved','Bounded missing-CI recovery: '+(candidate?'rerun exact-head PR workflow '+candidate.id:'no safely attributable completed PR workflow exists')+'.');
   if(!candidate) return false;
@@ -302,6 +350,10 @@ async function recordDeliveryWait(pr,kind,detail,missing=[]) {
   if(!samePolicyHead(pr,live)) return false;
   const evidence=ciDecision(await exactChecks(pr),pr.head.sha,live.mergeable);
   if(evidence.outcome!=='blocked'||!evidence.missing.some(n=>workflowForCheck[n]===candidate.path)) return false;
+  const currentRun=await gh('/actions/runs/'+candidate.id);
+  if(!missingWorkflowRuns({total_count:1,workflow_runs:[currentRun]},pr,evidence.missing).some(r=>r.id===candidate.id)) {
+    logDecision(pr,'CI_WORKFLOW_RERUN_EVIDENCE_CHANGED',{id:candidate.id});return false;
+  }
   try {
     await request('/repos/'+repo+'/actions/runs/'+candidate.id+'/rerun',{method:'POST',token:auth.user,empty:true});
     logDecision(pr,'CI_WORKFLOW_RERUN_REQUESTED',{id:candidate.id});
@@ -311,18 +363,80 @@ async function recordDeliveryWait(pr,kind,detail,missing=[]) {
     return false;
   }
 }
+const liveTip=async()=> {
+  const value=await gh('/git/ref/heads/'+encodeURIComponent(base));
+  if(!sha(value?.object?.sha)) throw new Error('Invalid Development tip');
+  return value.object.sha;
+};
+const ancestry=async(from,to)=>{
+  if(from===to) return true;
+  const r=await gh('/compare/'+from+'...'+to+'?per_page=1');
+  return r.status==='ahead'&&r.merge_base_commit?.sha===from;
+};
+export function peerKey(p) {
+  return JSON.stringify([p.number,p.head?.sha,p.base?.sha,p.base?.ref,p.draft,p.body,p.changed_files,p.head?.repo?.full_name]);
+}
+export function createPeerInventory({list,files}) {
+  const cache=new Map();
+  return async()=>{
+    const rows=await list();
+    if(rows.length>=1000||new Set(rows.map(p=>p.number)).size!==rows.length) throw new Error('Incomplete peer inventory');
+    const result=[];
+    for(const p of rows) {
+      if(p.state!=='open'||!Number.isSafeInteger(p.number)||!sha(p.head?.sha)||p.head?.repo?.full_name!==repo||p.base?.ref!==base)
+        throw new Error('Invalid Development peer');
+      const key=JSON.stringify([p.number,p.head.sha,p.base.sha]);
+      if(!cache.has(key)) {
+        if(cache.size>=1000) throw new Error('Peer cache safety limit');
+        cache.set(key,await files(p));
+      }
+      result.push({...p,files:cache.get(key)});
+    }
+    const after=await list();
+    const fingerprint=items=>items.map(peerKey).sort().join('\n');
+    if(fingerprint(rows)!==fingerprint(after)) throw new Error('Peer inventory changed during policy evaluation');
+    return result;
+  };
+}
+async function coordinationFiles(p) {
+  const rows=await paged('/pulls/'+p.number+'/files');
+  if(rows.some(r=>typeof r?.filename!=='string')) throw new Error('Invalid coordination file list');
+  const files=[];
+  for(const row of rows) {
+    if(row.previous_filename) files.push({path:row.previous_filename});
+    const file={path:row.filename};
+    if(row.filename.startsWith('supabase/migrations/')&&row.filename.endsWith('.sql')&&row.status!=='removed') {
+      const blob=await gh('/contents/'+row.filename.split('/').map(encodeURIComponent).join('/')+'?ref='+p.head.sha);
+      if(blob?.encoding!=='base64'||typeof blob.content!=='string'||blob.content.length>3000000) throw new Error('Invalid migration content');
+      file.content=Buffer.from(blob.content.replace(/\s/g,''),'base64').toString('utf8');
+    }
+    files.push(file);
+  }
+  return files;
+}
+let peerInventory;
+async function runCoordination(pr) {
+  const rows=await peerInventory();
+  const candidate=rows.find(p=>p.number===pr.number);
+  if(!samePolicyHead(pr,candidate)) throw new Error('Candidate changed during coordination');
+  const others=rows.filter(p=>p.number!==pr.number);
+  const conflicts=pullRequestConflicts(candidate,others);
+  logDecision(pr,'COORDINATION_ADVISORIES',{count:pullRequestAdvisories(candidate,others).length});
+  if(conflicts.length) throw new Error('Trusted coordination conflicts: '+JSON.stringify(conflicts).slice(0,400));
+}
 async function confirmAllGates(pr) {
   const before=await verifyFresh(pr);
   if(!samePolicyHead(pr,before)||ciDecision(await exactChecks(pr),pr.head.sha,before.mergeable).outcome!=='passed') {
     logDecision(pr,'GATE_EVIDENCE_CHANGED');return null;
   }
   try {
-    await verifyTrustedPolicies(pr,{
-      read:()=>verifyFresh(pr),
+    const tip=await verifyTrustedPolicies(pr,{
+      read:()=>verifyFresh(pr),tip:liveTip,ancestry,
       checkout:()=>execFileSync('git',['rev-parse','HEAD'],{cwd:trustedRoot,encoding:'utf8',timeout:10000}).trim(),
-      run:runTrustedPolicy
+      run:(name,p)=>name==='check'?runCoordination(p):runTrustedPolicy(name,p)
     });
-    logDecision(pr,'TRUSTED_POLICY_PASSED',{head:pr.head.sha,base:pr.base.sha,checks:trustedPolicyChecks});
+    logDecision(pr,'TRUSTED_POLICY_PASSED',{head:pr.head.sha,base:tip,checks:trustedPolicyChecks});
+    await clearDeliveryWaits(pr,['trusted-policy']);
   } catch(error) {
     await recordDeliveryWait(pr,'trusted-policy',diagnostic(error.message));return null;
   }
@@ -529,6 +643,7 @@ async function advance(pr, issue) {
     if(writer==='unknown') await recordDeliveryWait(pr,'writer-unknown','Native session stop is not proven');
     return false;
   }
+  await clearDeliveryWaits(pr,['writer-unknown']);
   if(pr.changed_files===0) {
     if(pr.draft) return followup(pr,issue,runs,'resume','Resume implementation from current Development. The existing PR contains no product changes. Recheck sequencing and do not overwrite other work.');
     throw new Error('Empty product PR cannot advance');
@@ -537,6 +652,10 @@ async function advance(pr, issue) {
   const head = pr.head.sha;
   const ci=ciDecision(await exactChecks(pr),head,pr.mergeable);
   logDecision(pr,'CI_'+ci.outcome.toUpperCase(),{head,states:ci.states,mergeable:pr.mergeable});
+  const currentWait=ci.outcome==='blocked'?(ci.missing.length?'ci-missing':'ci-non-success'):
+    ci.outcome==='mergeability'?'mergeability-unknown':ci.outcome==='approval'?'workflow-approval':null;
+  await clearDeliveryWaits(pr,['ci-missing','ci-non-success','mergeability-unknown','workflow-approval'].filter(k=>k!==currentWait));
+  if(ci.outcome==='approval') return recordDeliveryWait(pr,'workflow-approval','Exact-head checks awaiting approval');
   if(ci.outcome==='waiting') return false;
   if(ci.outcome==='repair') {
     const native=runs.filter(r=>r.name==='Agent Merge on PR #'+pr.number);
@@ -556,18 +675,22 @@ async function advance(pr, issue) {
   }
   if(ci.outcome==='blocked') return recordDeliveryWait(pr,ci.missing.length?'ci-missing':'ci-non-success',JSON.stringify(ci.states),ci.missing);
   if(ci.outcome==='mergeability') return recordDeliveryWait(pr,'mergeability-unknown','GitHub has not confirmed mergeability');
-  const gated=await confirmAllGates(pr);
-  if(!gated) return false;
+  await clearDeliveryWaits(pr,['repair-unconfirmed','repair-exhausted']);
   if(pr.draft) {
+    const gated=await confirmAllGates(pr);
+    if(!gated) return false;
     if(!gated.draft) {logDecision(pr,'DRAFT_CHANGED');return false;}
     await ready(pr);
     console.log('PR #' + pr.number + ' ready for native review');
     return true;
   }
-  const relation = await gh('/compare/' + pr.base.sha + '...' + head);
+  const tip=await liveTip();
+  if(!await ancestry(pr.base.sha,tip)) throw new Error('Reported base is not on live Development');
+  const relation = await gh('/compare/' + tip + '...' + head);
   if (!Number.isSafeInteger(relation.behind_by)) throw new Error('Missing base comparison');
   if (relation.behind_by > 0) {
-    await verifyFresh(pr);
+    const gated=await confirmAllGates(pr);
+    if(!gated||await liveTip()!==tip) return false;
     await gh(path + '/update-branch', 'PUT', { expected_head_sha: head }, auth.user);
     console.log('PR #' + pr.number + ' updated against Development; retest new head');
     return false;
@@ -578,8 +701,10 @@ async function advance(pr, issue) {
   if (refs.length !== 1 || refs[0].number !== issue.number || refs[0].repository.nameWithOwner !== repo)
     throw new Error('PR must close exactly its authorized issue');
   if (!independentReview(reviews, pr)) {
-    if (!pr.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]'))
-      { await verifyFresh(pr); await gh(path+'/requested_reviewers','POST',{reviewers:['copilot-pull-request-reviewer[bot]']},auth.user); }
+    if (!pr.requested_reviewers?.some(r => r.id === reviewer || r.login === 'copilot-pull-request-reviewer[bot]')) {
+      if(!await confirmAllGates(pr)) return false;
+      await gh(path+'/requested_reviewers','POST',{reviewers:['copilot-pull-request-reviewer[bot]']},auth.user);
+    }
     console.log('PR #' + pr.number + ' waiting for native code review on ' + head);
     return false;
   }
@@ -639,6 +764,7 @@ async function advance(pr, issue) {
   }
   // Do not enable persistent auto-merge on an unreviewed future head. GitHub's
   // native merge endpoint enforces its ruleset and refuses a changed head.
+  if(await liveTip()!==tip) {logDecision(pr,'LIVE_BASE_CHANGED');return false;}
   const merged = await gh(path + '/merge', 'PUT', { sha: head, merge_method: 'squash' });
   if (merged?.merged !== true || !sha(merged.sha)) throw new Error('GitHub did not confirm merge');
   console.log('MERGED PR #' + pr.number + ' for issue #' + issue.number + ' at ' + merged.sha);
@@ -656,6 +782,7 @@ async function advance(pr, issue) {
 export async function main() {
   if (process.env.GITHUB_REPOSITORY !== repo || !auth.read || !auth.user)
     throw new Error('Missing repository identity or existing Copilot user token');
+  peerInventory=createPeerInventory({list:()=>paged('/pulls?state=open&base='+encodeURIComponent(base)),files:coordinationFiles});
   const issues = (await paged('/issues?state=open&labels=autonomy-ready')).filter(queueIssue);
   const prs = (await paged('/pulls?state=open&base=' + encodeURIComponent(base))).filter(p =>
     p.head?.repo?.full_name === repo && p.head.ref.startsWith('copilot/') &&
@@ -699,7 +826,14 @@ export async function main() {
     eligible.push({pr:matches[0],issue});
   }
   const advanced=await advanceBatch(eligible,({pr,issue})=>advance(pr,issue));
-  const occupied=freshWork(issues,linked);
+  const activity=new Map();
+  if(!advanced) for(const matches of linked.values()) for(const pr of matches) {
+    if(activity.has(pr.number)) continue;
+    const runs=await branchRuns(pr);
+    const comments=await paged('/issues/'+pr.number+'/comments');
+    activity.set(pr.number,writerActivity(pr,runs,comments));
+  }
+  const occupied=freshWork(issues,linked,Date.now(),activity);
   console.log('DELIVERY_SUMMARY '+JSON.stringify({eligible:eligible.map(x=>x.pr.number),advanced,occupied,capacity:2}));
   if(advanced) return; // Re-read base and queue next cycle before assigning.
   if (occupied >= 2) {

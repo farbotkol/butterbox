@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueIssue, dependenciesComplete, checkState, checksRequired, independentReview,
   blockingReview, freshWork, writerState, repairDecision, scopeConflict, effectivePaths, markReady, advanceBatch, reviewThreadDecision, resolveVerifiedThread, verificationDecision,
-  ciDecision, trustedPolicyChecks, verifyTrustedPolicies, missingWorkflowRuns, deliveryWaitDecision } from '../tools/delivery-controller/native-delivery.mjs';
+  ciDecision, trustedPolicyChecks, verifyTrustedPolicies, missingWorkflowRuns, deliveryWaitDecision, writerActivity, createPeerInventory } from '../tools/delivery-controller/native-delivery.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40);
 const repoUrl = 'https://api.github.com/repos/farbotkol/butterbox';
@@ -66,7 +66,9 @@ test('an old assigned task remains assigned without blocking new unrelated work'
   const recent = issue({ ...assigned, updated_at: '2026-12-02T03:50:00Z' });
   const stale = issue({ ...assigned, number: 350, updated_at: '2026-12-02T01:00:00Z' });
   assert.equal(freshWork([recent, stale], new Map(), now), 1);
-  assert.equal(freshWork([recent, stale], new Map([[350, [{ updated_at: '2026-12-02T03:59:00Z' }]]]), now), 2);
+  const linked=new Map([[350,[{number:387,updated_at:'2026-12-02T03:59:00Z'}]]]);
+  assert.equal(freshWork([recent,stale],linked,now,new Map([[387,{last:now-120*60000}]])),1);
+  assert.equal(freshWork([recent,stale],linked,now,new Map([[387,{active:true,last:0}]])),2);
   assert.equal(freshWork([stale], new Map(), now), 0);
 });
 
@@ -217,7 +219,7 @@ test('CI missing and skipped never pass, real failures trigger repair, active CI
 });
 const policyPR={number:387,state:'open',head:{sha:head,ref:'copilot/roster'},base:{sha:other,ref:'copilot/Development'}};
 test('trusted base policy execution requires both policies and exact unchanged head/base',async()=>{
-  const seen=[],deps={read:async()=>policyPR,checkout:async()=>other,run:async n=>seen.push(n)};
+  const seen=[],deps={read:async()=>policyPR,checkout:async()=>other,tip:async()=>other,ancestry:async()=>true,run:async n=>seen.push(n)};
   await verifyTrustedPolicies(policyPR,deps);
   assert.deepEqual(seen,['guard','check']);
   seen.length=0;
@@ -231,10 +233,11 @@ test('trusted base policy execution requires both policies and exact unchanged h
 });
 test('missing CI recovery only chooses completed exact-head attributable PR workflow',()=>{
   const run=(fields={})=>({id:12,path:'.github/workflows/ci.yml',event:'pull_request',head_sha:head,head_branch:policyPR.head.ref,
-    head_repository:{full_name:'farbotkol/butterbox'},status:'completed',pull_requests:[{number:387,head:{sha:head},base:{sha:other}}],...fields});
+    head_repository:{full_name:'farbotkol/butterbox'},status:'completed',conclusion:'failure',pull_requests:[{number:387,head:{sha:head},base:{sha:other}}],...fields});
   const decide=(...runs)=>missingWorkflowRuns({total_count:runs.length,workflow_runs:runs},policyPR,['verify','database']);
   assert.deepEqual(decide(run()),[{id:12,path:'.github/workflows/ci.yml'}]);
   assert.deepEqual(decide(run(),run({id:13,status:'in_progress'})),[]);
+  assert.deepEqual(decide(run(),run({id:13,conclusion:'action_required'})),[]);
   assert.deepEqual(decide(run({head_sha:other}),run({event:'workflow_dispatch'}),run({head_branch:'copilot/other'}),run({pull_requests:[{number:393,head:{sha:head},base:{sha:other}}]})),[]);
 });
 test('durable exact-head waits reserve once and escalate without trusting owner or agent markers',()=>{
@@ -247,9 +250,50 @@ test('durable exact-head waits reserve once and escalate without trusting owner 
   assert.equal(decide([marker('ci-missing','observed',20)]),'waiting');
   assert.equal(decide([first]),'recover');
   assert.equal(decide([first,marker('ci-missing','recovery-reserved',3)]),'waiting');
-  assert.equal(decide([marker('ci-missing','observed',45)]),'escalate');
+  assert.equal(decide([marker('ci-missing','observed',45)]),'recover');
+  assert.equal(decide([marker('ci-missing','observed',60),marker('ci-missing','recovery-reserved',50)]),'escalate');
+  assert.equal(decide([first,marker('ci-missing','escalated',20),marker('ci-missing','cleared',10)]),'record');
+  assert.equal(decide([first,marker('ci-missing','cleared',10),marker('ci-missing','observed',5)]),'waiting');
+  assert.equal(decide([marker('ci-missing','observed',100),marker('ci-missing','recovery-reserved',60),marker('ci-missing','cleared',50),marker('ci-missing','observed',40)]),'waiting');
   assert.equal(decide([first,marker('ci-missing','escalated',1)]),'escalated');
   assert.equal(decide([marker('ci-missing','observed',50,{user:{id:11307166}})]),'record');
   assert.equal(decide([marker('writer-unknown','observed',30)],'writer-unknown'),'escalate');
   assert.equal(decide([],'repair-exhausted'),'escalate');
+});
+
+test('stale reported base is accepted only on verified live Development ancestry',async()=>{
+  const tip='c'.repeat(40),seen=[];
+  const deps={read:async()=>policyPR,checkout:async()=>tip,tip:async()=>tip,
+    ancestry:async(a,b)=>a===other&&b===tip,run:async n=>seen.push(n)};
+  assert.equal(await verifyTrustedPolicies(policyPR,deps),tip);
+  assert.deepEqual(seen,['guard','check']);
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,ancestry:async()=>false}),/ancestor/);
+  let reads=0;
+  await assert.rejects(verifyTrustedPolicies(policyPR,{...deps,tip:async()=>++reads===1?tip:head}),/changed during/);
+});
+test('approval pending check never triggers coding repair',()=>{
+  const rows=checksRequired.map(name=>check({name,conclusion:name==='verify'?'action_required':'success'}));
+  assert.equal(ciDecision(snapshot(...rows),head,true).outcome,'approval');
+});
+test('controller comments are not writer activity',()=>{
+  const old=run({updated_at:'2026-12-02T01:10:00Z'});
+  const a=writerActivity(branchPR,[old],[{user:{id:41898282},body:'diagnostic',created_at:'2026-12-02T04:00:00Z'}]);
+  assert.equal(a.last,Date.parse(old.updated_at));
+  assert.equal(a.active,false);
+  assert.equal(writerActivity(branchPR,[old],[{user:{id:11307166},body:'@copilot repair',created_at:'2026-12-02T04:00:00Z'}]).unconfirmed,true);
+});
+test('peer inventory reuses immutable file data and revalidates mutable metadata',async()=>{
+  let rows=[{...policyPR,head:{...policyPR.head,repo:{full_name:'farbotkol/butterbox'}},draft:true,body:'initial'}];
+  let reads=0;
+  const inventory=createPeerInventory({list:async()=>rows,files:async()=>{reads++;return [{path:'src/a'}];}});
+  await inventory();await inventory();
+  assert.equal(reads,1);
+  rows=[{...rows[0],body:'updated'}];
+  assert.equal((await inventory())[0].body,'updated');
+  assert.equal(reads,1);
+  rows=[{...rows[0],head:{...rows[0].head,sha:other}}];
+  await inventory();assert.equal(reads,2);
+  let calls=0;
+  const changing=createPeerInventory({list:async()=>++calls===1?rows:[{...rows[0],draft:false}],files:async()=>[]});
+  await assert.rejects(changing(),/inventory changed/);
 });
