@@ -238,7 +238,8 @@ test('missing CI recovery only chooses completed exact-head attributable PR work
   assert.deepEqual(decide(run()),[{id:12,path:'.github/workflows/ci.yml'}]);
   assert.deepEqual(decide(run(),run({id:13,status:'in_progress'})),[]);
   assert.deepEqual(decide(run(),run({id:13,conclusion:'action_required'})),[]);
-  assert.deepEqual(decide(run({head_sha:other}),run({event:'workflow_dispatch'}),run({head_branch:'copilot/other'}),run({pull_requests:[{number:393,head:{sha:head},base:{sha:other}}]})),[]);
+  assert.deepEqual(decide(run({id:12,head_sha:other}),run({id:13,event:'workflow_dispatch'}),run({id:14,head_branch:'copilot/other'}),run({id:15,pull_requests:[{number:393,head:{sha:head},base:{sha:other}}]})),[]);
+  assert.throws(()=>decide(run(),run()),/Incomplete exact-head workflow inventory/);
 });
 test('durable exact-head waits reserve once and escalate without trusting owner or agent markers',()=>{
   const now=Date.parse('2026-12-03T01:00:00Z');
